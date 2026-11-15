@@ -541,8 +541,17 @@ document.addEventListener('alpine:init', () => {
       const agora = Math.floor(Date.now() / 60000) * 60000;
       const pontos = conts.map((v, i) => ({ x: agora - (conts.length - 1 - i) * 60000, y: v }));
       const self = this;
+      // Eixo pinado na extensão dos dados: sem min/max o Chart.js estica a
+      // escala aos limites "bonitos" da grade (achado ao vivo 13/11 —
+      // janela de 24h virava eixo de dias com vazio nas pontas).
+      const limitesX = pontos.length
+        ? { min: pontos[0].x, max: pontos[pontos.length - 1].x }
+        : {};
       if (curvaChart) {
         curvaChart.data.datasets[0].data = pontos;
+        // Instância reutilizada: o pin precisa ir também no update — só o
+        // data não redimensiona a escala.
+        Object.assign(curvaChart.options.scales.x, limitesX);
         curvaChart.update('none');
         return;
       }
@@ -587,6 +596,7 @@ document.addEventListener('alpine:init', () => {
           scales: {
             x: {
               type: 'linear',
+              ...limitesX,
               ticks: {
                 color: cor.texto,
                 maxTicksLimit: 6,
@@ -1218,7 +1228,7 @@ document.addEventListener('alpine:init', () => {
         tension: 0.25,
         borderWidth: 1.5,
       };
-      const opcoes = (rotuloY) => ({
+      const opcoes = (rotuloY, limitesX = {}) => ({
         responsive: true,
         animation: false,
         interaction: { mode: 'nearest', intersect: false },
@@ -1236,6 +1246,7 @@ document.addEventListener('alpine:init', () => {
         scales: {
           x: {
             type: 'linear',
+            ...limitesX,
             ticks: { color: cor.texto, maxTicksLimit: 6, callback: (v) => new Date(v).toLocaleTimeString() },
             grid: { color: cor.grade },
           },
@@ -1246,9 +1257,12 @@ document.addEventListener('alpine:init', () => {
           },
         },
       });
+      // Servidor manda epoch em SEGUNDOS (série crua do metrics_1min);
+      // Chart.js espera ms — sem o *1000 o eixo caía em 1970 e a janela
+      // virava "30 segundos" (achado ao vivo 13/11). Picos já convertiam.
       const datasetSerie = {
         label: 'série',
-        data: this.snap.serie.map(([t, v]) => ({ x: t, y: v })),
+        data: this.snap.serie.map(([t, v]) => ({ x: t * 1000, y: v })),
         ...base,
       };
       // Picos MARCADOS na curva (decisão de escopo): scatter vermelho nos
@@ -1264,23 +1278,32 @@ document.addEventListener('alpine:init', () => {
         borderColor: 'transparent',
         showLine: false,
       };
+      // Eixo pinado na extensão dos dois datasets: sem min/max o Chart.js
+      // estica a escala aos limites "bonitos" da grade (achado ao vivo
+      // 13/11 — janela de 24h virava eixo de dias com vazio nas pontas).
+      const xs = [...datasetSerie.data.map((p) => p.x), ...datasetPicos.data.map((p) => p.x)];
+      const limitesSerie = xs.length ? { min: Math.min(...xs), max: Math.max(...xs) } : {};
       const ctxCurva = this.$refs.curva.getContext('2d');
       this.graficos.curva = new Chart(ctxCurva, {
         type: 'line',
         data: { datasets: [datasetSerie, datasetPicos] },
-        options: opcoes(''),
+        options: opcoes('', limitesSerie),
       });
       // Mini-curvas por container.
       for (const c of this.snap.por_container) {
         const el = document.getElementById('mini-' + c.container);
         if (!el) continue;
+        const xsMini = c.serie.map(([t]) => t * 1000);
+        const limitesMini = xsMini.length
+          ? { min: Math.min(...xsMini), max: Math.max(...xsMini) }
+          : {};
         this.graficos[c.container] = new Chart(el.getContext('2d'), {
           type: 'line',
           data: {
             datasets: [
               {
                 label: c.container,
-                data: c.serie.map(([t, v]) => ({ x: t, y: v })),
+                data: c.serie.map(([t, v]) => ({ x: t * 1000, y: v })),
                 ...base,
               },
             ],
@@ -1289,7 +1312,7 @@ document.addEventListener('alpine:init', () => {
             ...opcoes(''),
             plugins: { legend: { display: false }, tooltip: { enabled: false } },
             scales: {
-              x: { display: false, type: 'linear' },
+              x: { display: false, type: 'linear', ...limitesMini },
               y: { display: false },
             },
           },
