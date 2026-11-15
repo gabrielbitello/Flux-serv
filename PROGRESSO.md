@@ -2,6 +2,39 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
+## 15/11 — Fix dos eixos dos gráficos (`1b688e1`) + spec do dev-ui fechada em loop
+
+Dois achados ao vivo de 13/11 com prints do Gabriel, correção só de
+`painel.js` (`1b688e1`, deploy `fluxd.bak-20261115-fix-graficos`):
+
+- **Eixo em 1970/"30 segundos"**: a série do observe chega em SEGUNDOS
+  (`observe.rs` devolve ts cru do `metrics_1min`) e o JS montava `x` sem
+  converter — Chart.js espera ms. Os picos já convertiam (`*1000`) e
+  ficavam inconsistentes com a série no mesmo gráfico. `*1000` nos 3
+  mapeamentos (série, mini-curvas; picos já estavam certos).
+- **"Faltando no final"**: todos os `scales.x` eram linear SEM min/max — o
+  Chart.js estica a escala aos limites "bonitos" da grade: janela de 24h
+  virava eixo de ~2 dias com vazio nas duas pontas. Eixo agora pinado na
+  extensão dos dados (série + picos; mini-curvas com a própria série). A
+  curva do dashboard REUTILIZA a instância Chart (guard de 03/11), então o
+  pin vai também no update path via `Object.assign`.
+
+Deploy: fonte via `git archive HEAD` → `~/flux-src` na VM (descoberta:
+`~/flux-build` é fóssil da era pré-refatoração — o fluxo real de deploy usa
+`flux-src`), build release com o pin 1.92.0 (instalada na VM), backup
+`fluxd.bak-20261115-fix-graficos` + mv + restart; smoke provou o asset novo
+servido (3× `t * 1000`) com `immutable` e doctor verde.
+
+Contexto: NEM morto desde 13/11 (toggle verificado no boot novo, 0 stalls em
+2 dias de VT-x — correção de crença registrada: vendor KVM no lscpu NÃO é
+assinatura de NEM); vippers dormiu ~20h e o painel inteiro ficou flat por
+design (era o único produtor de dados vivos). Também na sessão: **spec do
+dev-ui fechada em loop com o Gabriel** (`doc-old/specs/20-dev-ui.md`) — modo
+dev do painel no PC com assets de disco, snapshot congelado, fixtures de API
+e livereload SSE (escopo futuro, nada implementado; decisões: PC-only,
+`tmp/dev-ui/config.toml` com senha em texto, reload full, porta 7425,
+`flux dev snapshot` no CLI, cargo watch como runner).
+
 ## 10/11 — Degradação da VM: CAUSA RAIZ ACHADA (VBS religado → modo NEM) + captcha diz a verdade (`fda4ae4`)
 
 Gabriel não conseguia entrar no PAINEL (não no gate): ~20 tentativas
