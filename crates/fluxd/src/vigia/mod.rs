@@ -34,6 +34,9 @@ use rusqlite::OptionalExtension;
 use crate::events;
 use crate::state::State;
 
+pub mod causa;
+pub use causa::auto_fix;
+
 /// Base do limiar de recarga — default GLOBAL (hosts fora de projeto e
 /// projetos sem override). 26/10: 8 → 24. As medições de 24/10 calibraram 8;
 /// o painel do próprio fluxd aberto (meta-refresh de 5s = 12/min) provou que
@@ -417,6 +420,13 @@ fn alerta(st: &State, agora: i64, metrica: &str, ip: &str, detalhe: String) {
         ip,
     );
     tracing::warn!(target: "vigia", metrica, ip, "vigia: anomalia detectada");
+    // Fatia 1 (16/11): junto do alerta, a CAUSA classificada com a prova
+    // colada — "só identifica a martelada" vira "identifica E diz o porquê".
+    // Só ws/martelada: a régua de recarga dispara para tráfego legítimo
+    // configurado (meta-refresh) e não tem causa própria.
+    if matches!(metrica, "ws" | "martelada") {
+        causa::diagnosticar(st, ip, agora);
+    }
 }
 
 #[cfg(test)]

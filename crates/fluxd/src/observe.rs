@@ -511,7 +511,7 @@ pub async fn iniciar(app: Arc<crate::AppState>) {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(INTERVALO_SECS));
         loop {
             tick.tick().await; // 1º tick dispara já — primeira coleta no arranque
-            if let Err(e) = ciclo(&docker, &app.state).await {
+            if let Err(e) = ciclo(&docker, &app).await {
                 tracing::error!("observe: ciclo de coleta falhou: {e} — sampler segue vivo");
             }
         }
@@ -520,7 +520,8 @@ pub async fn iniciar(app: Arc<crate::AppState>) {
 
 /// Um ciclo do sampler: coleta → grava (1 trava, em transação) → retenção →
 /// perícia. Erro de banco sobe para o loop logar com causa e o sampler segue.
-async fn ciclo(docker: &Docker, st: &State) -> Result<(), crate::state::StateError> {
+async fn ciclo(docker: &Docker, app: &crate::AppState) -> Result<(), crate::state::StateError> {
+    let st = &app.state;
     let amostras = coleta(docker).await;
     gravar_ciclo(st, &amostras)?;
     let agora = now_epoch();
@@ -534,6 +535,10 @@ async fn ciclo(docker: &Docker, st: &State) -> Result<(), crate::state::StateErr
     // anômalo (recarga em loop, martelada, dança de ws). Erro dele NUNCA
     // afeta a coleta de recursos — falha é logada e o sampler segue.
     crate::vigia::ciclo(st);
+    // Fatia 2 (16/11): causa whitelist persistente ganha remediação automática
+    // (reiniciar live). Erro nunca afeta a coleta — e falha interna já vira
+    // evento warn dentro do próprio auto_fix.
+    crate::vigia::auto_fix(st, app, docker).await;
     Ok(())
 }
 
@@ -1096,12 +1101,17 @@ mod tests {
             eprintln!("pulado: conexão com o Docker falhou mesmo com FLUX_DOCKER_URL");
             return;
         };
-        let st = State::in_memory().unwrap();
-        garantir_schema(&st).unwrap();
-        ciclo(&d, &st)
+        let app = std::sync::Arc::new(crate::AppState::new(
+            State::in_memory().unwrap(),
+            &flux_common::config::GlobalConfig::default(),
+            None,
+        ));
+        garantir_schema(&app.state).unwrap();
+        ciclo(&d, &app)
             .await
             .unwrap_or_else(|e| panic!("ciclo real falhou: {e}"));
-        let n: i64 = st
+        let n: i64 = app
+            .state
             .with(|c| c.query_row("SELECT COUNT(*) FROM metrics_1min", [], |r| r.get(0)))
             .unwrap();
         println!("observe: {n} buckets gravados no ciclo real");
