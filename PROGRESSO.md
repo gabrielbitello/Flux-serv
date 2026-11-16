@@ -2,6 +2,48 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
+## 16/11 — Dois loops de reload no dia: causa raiz de CADA um + fix + vigia que diagnostica e remedia (`9c37ebb`, `90d3668`)
+
+O dia teve os dois casos na mesma dor, causas DIFERENTES:
+
+- **05:31 (manhã)** — churn do túnel cloudflared do PC logo após o wake:
+  ws do HMR conecta (101) e é cortado em 2–4 s por ~47 s, cliente Vite
+  reloada (assinatura no SQLite: 304 dos mesmos 4 assets + 101 novo com
+  backoff). Auto-resolve sozinho; a teoria "WARP corta ws" das recorrências
+  antigas está MORTA (cliente WARP nem existe no PC) e o BFM (ligado no dia)
+  foi ABSOLVIDO com a zona inspecionada via API. Memória do projeto guarda
+  o caso inteiro (`flux-loop-pos-wake-churn-tunel-16-11`).
+- **17:26 (tarde)** — **duplo spawn do religar, bug real**: dois eventos
+  "disparando live server" no MESMO segundo no wake (prova nos eventos),
+  dois vites vivos (o extra na 5174 fora do roteamento), dança de ws por
+  ~2 min. O extra morreu na mão; o extra matou o incidente, o código matou
+  a CAUSA.
+
+**Fix da corrida (`9c37ebb`)**: a trava `LIVE_REDISPATCH` só cobria o
+religar (o `up` entrava por fora) e não cobria a janela de materialização —
+o segundo caminho via "sem hot + sem porta" no meio do boot do primeiro e
+disparava o segundo `npm run dev`. Agora: trava DENTRO de
+`subir_live_se_configurado` (cobre up/wake/painel; mutex não reentrante
+proibiu travar duas vezes) + `esperar_live_materializar` (hot+porta por até
+20 s, evento de materialização, warn honesto no teto — "iniciado" deixou de
+mentir).
+
+**Vigia que diagnostica e remedia (`90d3668`, fatias 1+2 aprovadas pelo
+Gabriel)**: junto de cada alerta de ws/martelada, evento `vigia-causa` com
+a CAUSA classificada e a prova no texto (vite-duplicado / loop-pos-wake /
+hot-orfao / desconhecida+stats). Causa remediable persistindo ≥5 min com
+anomalia ainda ativa ganha **auto-remediação** (reiniciar live: mata todo
+vite do container, sobe UM). Loop-pós-wake e desconhecida NUNCA remediam.
+Toggle: settings `vigia_auto_fix|{projeto}`=off (padrão ligado; desvio
+declarado da spec que previa chave no flux.toml). `vigia.rs` virou diretório
+(`vigia/mod.rs`, movimento verbatim) + `vigia/causa.rs` novo (9 testes).
+Fatia 3 (dossiê forense + canário borda×LAN do PC) fica documentada na spec
+`.zcode/plans/vigia-diagnostico-auto-fix.md`.
+
+Deploy: `fluxd.bak-20261116-vigia-causa`, serviço ativo, vigia ciclando,
+site 200. TRIO verde (531 testes). O rename de `vigia.rs` entrou verbatim
+no commit do fix (já estava staged pelo `git mv` — declarado).
+
 ## 15/11 — Fix dos eixos dos gráficos (`1b688e1`) + spec do dev-ui fechada em loop
 
 Dois achados ao vivo de 13/11 com prints do Gabriel, correção só de
