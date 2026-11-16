@@ -1127,6 +1127,15 @@ async fn subir_live_se_configurado(
         return;
     }
 
+    // Trava do re-disparo (16/11): TODOS os caminhos que spawnam (up, wake do
+    // router, ação do painel) disputam ESTA trava — e ela cobre também a
+    // janela de materialização (o spawn do primeiro ainda bootando). Sem a
+    // cobertura da janela, o segundo caminho via "sem hot + sem porta" no
+    // meio do boot e disparava o segundo `npm run dev`, que nascia na 5174
+    // fora do roteamento (duplo spawn PROVADO nos eventos de wake no mesmo
+    // segundo, 16/11 17:26:39/40 — dois vites, dança de ws por ~2 min).
+    let _guard = LIVE_REDISPATCH.lock().await;
+
     // Idempotência (06/live): hot + porta = live já de pé, NÃO re-dispara
     // (o segundo `npm run dev` ia de "Port in use" pra 5174 e ficava
     // invisível ao roteamento). Qualquer uma das fontes caída = zumbi/órfão:
@@ -1199,6 +1208,7 @@ async fn subir_live_se_configurado(
                 origem,
                 &format!("{projeto}: live server iniciado ({live})"),
             );
+            esperar_live_materializar(st, app, name, projeto, ip, origem).await;
         }
         Ok(s) => {
             let cauda: String = String::from_utf8_lossy(&s.stderr)
@@ -1231,14 +1241,72 @@ async fn subir_live_se_configurado(
     }
 }
 
-/// Trava do religar pós-acordar: N requests chegando juntos no projeto que
-/// acabou de acordar não disputam o spawn — o `decidir_live` de dentro já é
-/// idempotente, mas duas checagens concorrentes podem se cruzar (ambas veem
-/// a porta morta antes de qualquer spawn) e o segundo `npm run dev` nasce na
-/// 5174 fora do roteamento. Global de propósito: spawn de live é raro e o
-/// trecho crítico é curto (probe + `exec -d`).
+/// Trava do re-disparo do live, tomada DENTRO de [`subir_live_se_configurado`]
+/// e valendo para TODOS os caminhos que spawnam (up, wake do router, ação do
+/// painel) — o religar de antes travava só o próprio caminho e o `up` entrava
+/// por fora. Global de propósito: spawn de live é raro e o trecho crítico é
+/// curto (probe + `exec -d` + espera de materialização, teto 20 s).
 static LIVE_REDISPATCH: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// Teto da espera de materialização do live server pós-spawn. O vippers boot
+/// em ~4 s (build:icons + `VITE ready in 662 ms`); 20 s cobre cache frio de
+/// npm sem pendurar o caminho para sempre.
+const ESPERA_MATERIALIZACAO: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Espera o dev server recém-spawnado materializar (hot escrito + porta
+/// respondendo). O `docker exec -d` volta NA HORA — "live server iniciado"
+/// sem essa espera mentia: o vite leva segundos e, nesse intervalo, o próximo
+/// caminho que batesse na trava veria "sem hot + sem porta" e dispararia o
+/// segundo `npm run dev` na 5174 (incidente 16/11 17:26). Nunca falha: teto
+/// estourado é evento warn honesto — o spawn pode só estar lento, e matar ele
+/// daqui seria pior que esperar.
+async fn esperar_live_materializar(
+    st: &crate::state::State,
+    app: &crate::AppState,
+    name: &str,
+    projeto: &str,
+    ip: Option<&str>,
+    origem: &str,
+) {
+    let inicio = std::time::Instant::now();
+    loop {
+        let hot_vivo = raiz_arvore(app, name)
+            .as_ref()
+            .is_some_and(|r| r.join("public/hot").is_file());
+        let porta_viva = match ip {
+            Some(ip) => porta_tcp_viva(ip, crate::decision::VITE_PORT).await,
+            None => false, // sem IP no state = não dá para conferir; só o hot prova
+        };
+        if hot_vivo && porta_viva {
+            events::event(
+                st,
+                "info",
+                origem,
+                &format!(
+                    "{projeto}: live server de pé na :{} (hot + porta em {:.1}s)",
+                    crate::decision::VITE_PORT,
+                    inicio.elapsed().as_secs_f32()
+                ),
+            );
+            return;
+        }
+        if inicio.elapsed() >= ESPERA_MATERIALIZACAO {
+            events::event(
+                st,
+                "warn",
+                origem,
+                &format!(
+                    "{projeto}: live server não materializou em {}s (hot={hot_vivo} \
+                     porta={porta_viva}) — boot lento ou spawn falhou",
+                    ESPERA_MATERIALIZACAO.as_secs(),
+                ),
+            );
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
 
 /// Religa o live server de dev quando o projeto acorda PELO ROUTER (feature
 /// 19/10): o `docker stop` do sono mata o vite junto com o container, e até
@@ -1256,23 +1324,39 @@ pub async fn religar_live_pos_acordar(
     name: &str,
     env: flux_common::protocol::Env,
 ) {
-    let _guard = LIVE_REDISPATCH.lock().await;
+    // Sem trava aqui: a trava do re-disparo (`LIVE_REDISPATCH`) é tomada
+    // DENTRO de `subir_live_se_configurado`, cobrindo também o `up` e a ação
+    // do painel — travar nos dois lugares seria deadlock (Mutex não reentrante).
+    let Some((projeto, service, ip)) = alvo_do_live(docker, name, env).await else {
+        return; // sem container/labels: no-op com rastro (já logado no helper)
+    };
+    subir_live_se_configurado(st, app, name, &projeto, &service, ip.as_deref(), "wake").await;
+}
+
+/// Deriva `(projeto compose, service, ip)` do container app de um projeto —
+/// a MESMA regra para o religar pós-wake e o reiniciar do auto-fix (labels
+/// de compose sobre `find_app_container`; label de project é a fonte única
+/// `compose_project`). `None` = sem engine/sem container/sem label, com o
+/// rastro no tracing.
+async fn alvo_do_live(
+    docker: &bollard::Docker,
+    name: &str,
+    env: flux_common::protocol::Env,
+) -> Option<(String, String, Option<String>)> {
     // O label de compose project é `flux-{name}-{env}` (fonte única
     // `compose_project`) — o nome cru do projeto NUNCA acha container.
     let project = crate::docker::compose_project(name, env);
     let Some(c) = crate::docker::find_app_container(docker, &project).await else {
-        tracing::debug!(
-            "religar live {name}: sem container app (sem engine ou sem labels) — no-op"
-        );
-        return;
+        tracing::debug!("live {name}: sem container app (sem engine ou sem labels) — no-op");
+        return None;
     };
     let labels = c.config.as_ref().and_then(|cfg| cfg.labels.as_ref());
-    let Some(projeto) = labels
-        .and_then(|l| l.get("com.docker.compose.project"))
-        .cloned()
-    else {
-        tracing::warn!("religar live {name}: container app sem label de compose project — no-op");
-        return;
+    let projeto = match labels.and_then(|l| l.get("com.docker.compose.project")) {
+        Some(p) => p.clone(),
+        None => {
+            tracing::warn!("live {name}: container app sem label de compose project — no-op");
+            return None;
+        }
     };
     let service = labels
         .and_then(|l| l.get("com.docker.compose.service"))
@@ -1284,7 +1368,88 @@ pub async fn religar_live_pos_acordar(
         t.rsplit_once(':')
             .map(|(parte_ip, _porta): (&str, &str)| parte_ip.to_owned())
     });
-    subir_live_se_configurado(st, app, name, &projeto, &service, ip.as_deref(), "wake").await;
+    Some((projeto, service, ip))
+}
+
+/// Reinício FORÇADO do live de dev de um projeto (auto-remediação do vigia,
+/// 16/11): mata TODO `vite` do container, remove hot, sobe UM novo e espera
+/// materializar. Diferença do religar normal: ignora `decidir_live` — o
+/// chamador (causa `vite-duplicado`/`hot-orfao` persistente) JÁ provou que o
+/// estado atual está doente. Sob a MESMA trava do re-disparo. Err com a
+/// causa real — o chamador registra e recomeça a janela de persistência.
+pub async fn reiniciar_live(
+    st: &crate::state::State,
+    app: &crate::AppState,
+    docker: &bollard::Docker,
+    name: &str,
+    origem: &str,
+) -> Result<(), String> {
+    // Live é exclusividade de dev — o auto-fix não reinicia prod.
+    let Some((projeto, service, ip)) =
+        alvo_do_live(docker, name, flux_common::protocol::Env::Dev).await
+    else {
+        return Err(format!(
+            "{name}: sem container app de dev para reiniciar o live"
+        ));
+    };
+    let live = comando_live_de_toml(st, name).ok_or_else(|| {
+        format!("{name}: sem [dev] live no flux.toml do state — nada a reiniciar")
+    })?;
+
+    let _guard = LIVE_REDISPATCH.lock().await;
+    matar_vite_zumbis(st, &projeto, &service).await;
+    // O zumbi-killer mata o `sh -c … vite …` junto (cmdline contém "vite"),
+    // então o `rm -f public/hot` do wrapper pode não rodar — garantir aqui.
+    if let Some(r) = raiz_arvore(app, name) {
+        match std::fs::remove_file(r.join("public/hot")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!("reiniciar live {name}: hot não removido: {e}");
+            }
+        }
+    }
+    events::event(
+        st,
+        "info",
+        origem,
+        &format!("{projeto}: reiniciando live server de dev ({service}): {live}"),
+    );
+    let saida = tokio::process::Command::new("docker")
+        .args(comando_live_args(&projeto, &service, &live))
+        .output()
+        .await;
+    match saida {
+        Ok(s) if s.status.success() => {
+            esperar_live_materializar(st, app, name, &projeto, ip.as_deref(), origem).await;
+            Ok(())
+        }
+        Ok(s) => {
+            let cauda: String = String::from_utf8_lossy(&s.stderr)
+                .lines()
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ");
+            Err(format!(
+                "spawn falhou: exit {} {cauda}",
+                s.status.code().unwrap_or(-1)
+            ))
+        }
+        Err(e) => Err(format!("docker não rodou: {e}")),
+    }
+}
+
+/// O comando `[dev] live` do flux.toml do state — mesma leitura/validação do
+/// subir (toml ausente/quebrado/live vazio = None).
+fn comando_live_de_toml(st: &crate::state::State, name: &str) -> Option<String> {
+    let toml_src = st.project_toml(name).ok().flatten()?;
+    let toml = flux_common::config::ProjectToml::parse_str(&toml_src).ok()?;
+    let live = toml.dev.as_ref()?.live.as_deref()?.trim().to_owned();
+    (!live.is_empty()).then_some(live)
 }
 
 /// Túnel/cloudflared por service: `[(service, imagem)]` dos services que
