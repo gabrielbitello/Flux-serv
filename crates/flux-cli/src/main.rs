@@ -429,7 +429,8 @@ enum EnvCmd {
 enum VmCmd {
     /// Estado no hipervisor, sem tocar em nada.
     Status,
-    /// Liga a VM headless — idempotente (autostart do logon chama isto).
+    /// Liga a VM headless — idempotente (autostart do logon chama isto) e
+    /// arma a sentinela que desliga a VM antes do Windows.
     Start,
     /// Desliga gracefully (ACPI); corte seco do playbook de recovery só
     /// com --forcar.
@@ -438,6 +439,9 @@ enum VmCmd {
         #[arg(long)]
         forcar: bool,
     },
+    /// Residente interno da sentinela de desligamento — o `vm start` o lança.
+    #[command(hide = true)]
+    Sentinela,
     Ssh,
     Checkpoint,
     /// Checkpoint Hyper-V + novo fluxd com rollback automático (14).
@@ -589,6 +593,7 @@ async fn main() {
             VmCmd::Status => comandos::vm::status(),
             VmCmd::Start => comandos::vm::start(),
             VmCmd::Stop { forcar } => comandos::vm::stop(forcar),
+            VmCmd::Sentinela => comandos::vm::rodar_sentinela(),
             VmCmd::Ssh => vm_ssh(),
             VmCmd::Upgrade => stub("fase F16 (spec 14) — upgrade do fluxd com rollback"),
             VmCmd::Checkpoint => stub("fase F1 (spec 01) — checkpoint/savestate da VM"),

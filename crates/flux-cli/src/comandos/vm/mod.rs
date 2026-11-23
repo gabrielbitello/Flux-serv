@@ -7,8 +7,9 @@
 //! VirtualBox salva o estado da VM. No 7.2.x o RESTORE dessa VM falha no
 //! virtio-scsi (`VERR_SSM_LOAD_CONFIG_MISMATCH`, bug presente até a `main`) e
 //! ela fica `aborted-saved` — foi assim que a VM passou um dia fora em 22/11.
-//! `start` se cura disso sozinho (descarta o estado e liga fria), porque o
-//! autostart do logon roda sem ninguém olhando.
+//! Duas defesas: a sentinela (`sentinela.rs`) desliga a VM limpa antes de o
+//! Windows encerrar a sessão; se ainda sobrar estado que não restaura, `start`
+//! descarta e liga fria sozinho (o autostart do logon roda sem ninguém olhando).
 
 /// Caminho canônico do VBoxManage (fora do PATH do Git Bash — armadilha
 /// mordida no recovery de 06/11).
@@ -32,6 +33,8 @@ const PASSO_ESPERA: Duration = Duration::from_secs(1);
 const AVISO_SALVO_FALHO: &str = "aviso: o estado salvo da VM não restaura (VirtualBox 7.2.x, \
      virtio-scsi) — descartando e ligando fria. O guest volta como num corte de \
      energia no instante em que o estado foi salvo.";
+
+mod sentinela;
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -153,6 +156,12 @@ impl Prazo {
     fn restante(&self) -> Option<Duration> {
         let falta = self.fim.saturating_duration_since(Instant::now());
         (falta > Duration::ZERO).then_some(falta)
+    }
+
+    /// Teto de uma chamada feita DENTRO da espera: nunca passa do restante
+    /// (nem do máximo do tipo de chamada).
+    fn teto_de(&self, max: Duration) -> Option<Duration> {
+        self.restante().map(|falta| falta.min(max))
     }
 }
 
@@ -302,9 +311,15 @@ fn vm_parou(e: &Estado) -> bool {
 /// com o hipervisor sem responder, a espera acaba no teto, não depois dele.
 fn esperar_estado(pronto: impl Fn(&Estado) -> bool, prazo: &Prazo) -> Result<Estado, Estado> {
     let mut ultimo = Estado::Outro("aguardando a primeira sonda".to_string());
-    while let Some(teto) = prazo.restante() {
-        thread::sleep(PASSO_ESPERA.min(teto));
-        ultimo = estado_com(teto.min(TETO_ESTADO))
+    loop {
+        let Some(espera) = prazo.restante() else {
+            break;
+        };
+        thread::sleep(PASSO_ESPERA.min(espera));
+        let Some(teto) = prazo.teto_de(TETO_ESTADO) else {
+            break;
+        };
+        ultimo = estado_com(teto)
             .unwrap_or_else(|causa| Estado::Outro(format!("sem resposta do hipervisor: {causa}")));
         if pronto(&ultimo) {
             return Ok(ultimo);
@@ -377,7 +392,12 @@ fn estado_assentado() -> Estado {
 /// Err leva o motivo — corte seco nunca sai daqui, é decisão de quem roda.
 fn desligar_graceful(prazo: &Prazo) -> Result<Duration, String> {
     let inicio = Instant::now();
-    vbox_ok(&["controlvm", VM_NOME, "acpipowerbutton"], TETO_COMANDO)?;
+    let Some(teto_acpi) = prazo.teto_de(TETO_COMANDO) else {
+        return Err(format!(
+            "o prazo de {TETO_GRACEFUL_SECS} s venceu antes de mandar ACPI — a VM segue ligada"
+        ));
+    };
+    vbox_ok(&["controlvm", VM_NOME, "acpipowerbutton"], teto_acpi)?;
     match esperar_estado(vm_parou, prazo) {
         Ok(Estado::Desligada) => Ok(inicio.elapsed()),
         Ok(Estado::Abortada) => Err(
@@ -402,7 +422,8 @@ fn desligar_graceful(prazo: &Prazo) -> Result<Duration, String> {
 }
 
 /// `flux vm start` — liga a VM em modo headless. Idempotente: já no ar é
-/// sucesso (a task de autostart roda isto em todo logon).
+/// sucesso (a task de autostart roda isto em todo logon). Com a VM no ar,
+/// arma a sentinela que a desliga limpa antes de o Windows encerrar.
 pub(crate) fn start() -> ! {
     match decisao_start(&estado()) {
         AcaoStart::JaNoAr => println!("VM {VM_NOME} já no ar — nada a fazer."),
@@ -421,7 +442,13 @@ pub(crate) fn start() -> ! {
         }
         AcaoStart::Recusar => falhar(recusa_start(&estado())),
     }
+    sentinela::armar();
     std::process::exit(0)
+}
+
+/// `flux vm sentinela`: o residente que o `start` lança (ver `sentinela.rs`).
+pub(crate) fn rodar_sentinela() -> ! {
+    sentinela::rodar()
 }
 
 /// Só depois de um boot de verdade — para a VM que já estava ligada isto
@@ -486,6 +513,9 @@ pub(crate) fn stop(forcar: bool) -> ! {
 /// `flux vm status` — estado no hipervisor, sem tocar em nada.
 pub(crate) fn status() -> ! {
     println!("VM {VM_NOME}: {}", rotulo(&estado()));
+    for linha in sentinela::linhas_status() {
+        println!("{linha}");
+    }
     println!("Autostart: task `FluxVMAutostart` (logon +90 s) chama `flux vm start`.");
     std::process::exit(0);
 }
@@ -589,15 +619,25 @@ mod tests {
         assert_eq!(causa_de(&mudo), "exit None");
     }
 
-    /// Prazo vencido não tem restante — é o que faz a espera parar no teto.
+    /// Prazo vencido não tem restante — é o que faz a espera parar no teto —
+    /// e o teto de uma chamada interna nunca passa do que sobra.
     #[test]
     fn prazo_vencido_nao_tem_restante() {
         assert!(Prazo::de(0).restante().is_none());
+        assert!(Prazo::de(0).teto_de(TETO_ESTADO).is_none());
         let longo = Prazo::de(60);
         let falta = longo
             .restante()
             .expect("prazo de 60 s não pode estar vencido");
         assert!(falta <= Duration::from_secs(60) && falta > Duration::from_secs(59));
+        let curto = Prazo::de(3);
+        let teto = curto
+            .teto_de(TETO_COMANDO)
+            .expect("prazo de 3 s não pode estar vencido");
+        assert!(
+            teto <= Duration::from_secs(3),
+            "teto {teto:?} passou do restante"
+        );
     }
 
     #[cfg(windows)]
