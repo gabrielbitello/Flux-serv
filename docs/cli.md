@@ -79,7 +79,8 @@ agents read the factory, they don't drive it.
 | Command | Status | Notes |
 |---|---|---|
 | `flux vm ssh` | **Implemented** | Interactive SSH using the `192.168.140.2` entry in `~/.ssh/config`; exit code forwarded. |
-| `flux vm status` / `start` / `stop` / `checkpoint` | Not implemented yet | Stub (target phase: VM lifecycle). |
+| `flux vm status` / `start` / `stop [--forcar]` | **Implemented** | Host-only power cycle, the single owner of every `VBoxManage` call. `start` is idempotent (the logon task `FluxVMAutostart` calls it), cures a saved state that fails to restore (`aborted-saved`) by discarding it and cold booting, and arms the shutdown sentinel. `stop` sends ACPI and waits up to 120 s; `--forcar` is the hard power-off on a running VM or `discardstate` on a saved state. See [operations.md](operations.md#vm-lifecycle-on-the-host). |
+| `flux vm checkpoint` | Not implemented yet | Stub (target phase: VM lifecycle). |
 | `flux vm upgrade` | Not implemented yet | Checkpoint + new fluxd with automatic rollback (pending). |
 | `flux tunnel status` | Not implemented yet | Cloudflared health check (pending). |
 | `flux setup <host\|vm\|tunnel\|uptime>` | Not implemented yet | Stub. |
@@ -171,3 +172,4 @@ The full CLI design (and which phase owns each command):
 | 2026-10-22 (night) | MCP also served BY THE VM over HTTP (`:7430/mcp`, LAN-only, same token gate) — the AI connects by URL, no flux process on Windows; protocol/catalog single-sourced in `flux-common::mcp` |
 | 2026-10-26 | `flux vigia status\|set\|reset` → Live — per-project reload threshold for the anomaly watchdog (default raised 8→24/min to tolerate self-refreshing pages); `GET/POST /vigia` on the control API, POST runs the cycle immediately |
 | 2026-10-27 | `flux doctor [project]` → Live + MCP tool `flux_doctor` + `GET /doctor` — read-only whole-factory verdict (green/red per item; stale sync reports >1h named as "watch stopped"; never wakes anything). `[db] expose` publishes 192.168.140.2:3306 for Windows PHPUnit against the VM database |
+| 2026-11-23 | `flux vm` rows were stale (the power commands have been real since 10/11). `start` now cures `aborted-saved` (saved state that fails to restore → discard + cold boot, unattended), `stop` honors its 120 s graceful timeout, and a hung `VBoxManage` becomes an error with a cause instead of a hung CLI. New shutdown sentinel armed by `start`: the VM is shut down cleanly (ACPI) before Windows ends the session. See [operations.md](operations.md#vm-lifecycle-on-the-host) |

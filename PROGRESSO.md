@@ -2,6 +2,82 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
+## 23/11 — VM um dia fora após restart do PC: cura do `aborted-saved` + sentinela de desligamento (`a1f09f2`, `bfecb12`, `f26044f`)
+
+O Gabriel reiniciou o Windows pelo menu Iniciar em 22/11 (16:36) e a VM só
+voltou em 23/11 (18:32). A premissa — "o Windows derrubou a VM suja" — era
+errada; a prova está nos logs do VirtualBox:
+
+- **O Windows salvou a VM direitinho.** O frontend headless recebe
+  `WM_ENDSESSION` e salva o estado em 5 s (699 MB → `Saved`,
+  `VBox.log.1:8156-8170`).
+- **Quem quebrou foi o RESTORE.** No logon seguinte o autostart rodou
+  `flux vm start` → `VERR_SSM_LOAD_CONFIG_MISMATCH` no `virtio-scsi`
+  (`uVirtqSelect=5 cQueues=4`, `VBox.log:1448-1450`) → `AbortedSaved`. Bug do
+  VirtualBox 7.2.x: `VirtioCore.cpp:2910` idêntico em v7.2.20, v7.2.22 e
+  `main` (fonte conferida no repo oficial).
+- **O CLI não conhecia `aborted-saved`** e recusou; a mensagem mandava rodar
+  `stop --forcar`, que chama `controlvm poweroff` e exige VM rodando. O erro
+  do autostart saía com a causa VAZIA: o VBoxManage escreve no stdout e o CLI
+  só imprimia stderr.
+
+**Recovery (autorizado):** `VBoxManage discardstate Flux` + `flux vm start`.
+Guest voltou com dois journals marcados "uncleanly shut down", sem erro de
+ext4; fluxd/docker/caddy/sshd ativos, `healthz=200`.
+
+**Entregue (decisões do Gabriel: cura + sentinela, sem janela, via policy):**
+- `a1f09f2` — `vm.rs` → `vm/mod.rs`, movimento verbatim.
+- `bfecb12` — cura: `start` descarta estado que não restaura e liga fria
+  sozinho (entrada já em `aborted-saved` e restore quebrado no meio, uma
+  tentativa fria); `stop --forcar` usa `discardstate` em estado salvo; `stop`
+  passa a esperar os 120 s reais (eram 20 s com mensagem de 120 — pode
+  explicar o "ACPI pendurou" de 20/11); todo VBoxManage com teto
+  (`rodar_com_teto`) e causa nunca vazia.
+- `f26044f` — sentinela: `flux vm start` arma um residente
+  (`.flux\bin\flux-sentinela.exe`, nunca de `target\release`) que no
+  `WM_QUERYENDSESSION` desliga a VM por ACPI antes de liberar o Windows.
+  Nunca cancela, libera em ~1 s sem VM no ar, teto duro de 120 s, log em
+  `%USERPROFILE%\.flux\vm-sentinela.log`. `flux vm status` mostra sentinela e
+  policy. `windows-sys` só no target Windows (já estava no lock, zero pacote
+  novo); primeiro `unsafe` do repo, confinado a `sentinela.rs`.
+
+**Provas:**
+- TRIO verde em cada commit (fmt, clippy -D warnings, 542 testes). O CI é
+  Linux: a forma não-Windows foi conferida num crate de rascunho com cfg
+  reescrito (clippy --all-targets limpo, 14 testes).
+- Armar real: `flux-sentinela.exe` vivo, status armada, segundo `start` reusa
+  a instância; sobrevive à task `FluxVMAutostart` (disparada na mão: task
+  terminou em ~4 s, sentinela viva 15 s depois).
+- **Teste sem reiniciar** (`WM_QUERYENDSESSION` postado à janela): log
+  "Windows pedindo para encerrar a sessão" 19:13:10 → "VM desligada limpa
+  (5s)" 19:13:15; `VMState="poweroff"`; journal do boot anterior termina em
+  "Reached target poweroff.target" + "Syncing filesystems"; boot seguinte
+  com ZERO journal sujo; `VBox.log` do run termina em `PoweredOff` (não
+  `Saved`).
+- Deploy: `target\release` e `.flux\bin\flux-vm.exe` (backup
+  `flux-vm.bak-20261123.exe`).
+
+**Bugs meus que os testes pegaram antes de commitar:** `start` com a VM já
+ligada imprimia a linha de boot; `set_len` em arquivo aberto só em append é
+recusado no Windows; átomo da classe como TÍTULO da janela dá segfault no
+user32 (título tem que ser string).
+
+**Pendente do Gabriel:** policy `AllowBlockingAppsAtShutdown=1` (terminal
+admin; sem ela o Windows mata a sentinela aos 5 s) e o restart real de
+aceitação. O manual online da Oracle não abriu nesta sessão; o comportamento
+do `discardstate`/`controlvm poweroff` veio da fonte do repo oficial.
+
+**Achados incidentais (não mexi):**
+- `cargo clippy --workspace --all-targets -- -D warnings` falha no HEAD por
+  3 lints pré-existentes em `fluxd/src/panel/` (`tests.rs:1990`,
+  `formato.rs:130` e `:142`). O TRIO do AGENTS.md não usa `--all-targets`;
+  o CI usa, então deve ficar vermelho no próximo push (inferência: rodei no
+  Windows, o CI é Linux).
+- Teste instável em `fluxd`: `events.rs:391`
+  (`evento_gravado_vira_broadcast_com_id_e_verdade_do_banco`) falhou 1 vez
+  em 7 rodadas da suíte completa.
+- `.sav` órfão de 1 GB de 31/10 em `E:\flux\vms\Flux\Snapshots`.
+
 ## 16/11 — Dois loops de reload no dia: causa raiz de CADA um + fix + vigia que diagnostica e remedia (`9c37ebb`, `90d3668`)
 
 O dia teve os dois casos na mesma dor, causas DIFERENTES:

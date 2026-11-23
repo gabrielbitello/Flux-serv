@@ -113,7 +113,7 @@ Same strictness. The CLI reads `[api]`; fluxd reads the whole file via
 |---|---|---|
 | `api.token` | — | Control API Bearer. Clear value lives here only; the VM stores the sha256 in SQLite (`settings.api_token_hash`). Written by `flux token generate`. |
 | `api.base_url` | `http://127.0.0.1:7420` | Where the CLI points (override for tests). |
-| `vm.switch` / `vm.host_ip` / `vm.vm_ip` / `vm.user` / `vm.key` / `vm.cpus` / `vm.memory_min_gb` / `vm.memory_max_gb` / `vm.disk_gb` | `192.168.140.2`, user `flux` | VM management (`flux vm …` commands are stubs today; the sync/SSH layers already use the host/user). |
+| `vm.switch` / `vm.host_ip` / `vm.vm_ip` / `vm.user` / `vm.key` / `vm.cpus` / `vm.memory_min_gb` / `vm.memory_max_gb` / `vm.disk_gb` | `192.168.140.2`, user `flux` | VM access. `flux vm status/start/stop [--forcar]` are real (10/11) and read the hypervisor directly — see [operations.md](operations.md#vm-lifecycle-on-the-host). |
 | `domain.zone` | `bitello.xyz` | Host derivation: `{name}.{zone}` / `{name}{dev_suffix}.{zone}`. |
 | `domain.dev_suffix` | `-d` | Idem. |
 | `domain.panel_host` | `flux.bitello.xyz` | Panel host routing. |
