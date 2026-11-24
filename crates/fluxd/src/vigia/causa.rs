@@ -187,42 +187,27 @@ fn estatistica_janela(st: &State, projeto: &str, _agora: i64) -> String {
     format!("{docs} docs e {ws} upgrades ws em 3 min")
 }
 
-/// Projeto dono da anomalia: o host mais batido pelo IP na janela de 3 min,
-/// mapeado por `project_hosts`. IP sem host conhecido (painel, externo) =
-/// None — causa só se classifica para projeto com dev server.
+/// Projeto dono da anomalia: o `projeto` mais batido pelo IP na janela de 3
+/// min. Fonte única é a COLUNA que o router já estampa em cada access (events
+/// v8) — a tabela `project_hosts` só guarda hosts custom de `[domains]`; o
+/// host derivado (`{projeto}-d.…`) nunca entra lá, e consultá-la aqui fez o
+/// classificador desistir em silêncio para todo projeto sem override (prova:
+/// zero `vigia-causa` em 7 dias com o engenho deployado — 23/11). Access do
+/// painel/host sem projeto vem com a coluna vazia e sai no filtro.
 fn projeto_dominante_do_ip(st: &State, ip: &str) -> Option<String> {
-    let linhas: Vec<String> = st
-        .with(|c| {
-            let mut q = c.prepare(
-                "SELECT message FROM events \
-                 WHERE scope = 'access' AND ip = ?1 \
-                   AND created_at >= datetime('now','-180 seconds')",
-            )?;
-            let rows = q.query_map([ip], |r| r.get::<_, String>(0))?;
-            rows.collect()
-        })
-        .ok()?;
-    let hosts: std::collections::HashMap<String, String> = st
-        .with(|c| {
-            let mut q = c.prepare("SELECT host, project FROM project_hosts")?;
-            let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            rows.collect()
-        })
-        .ok()?;
-
-    use std::collections::HashMap;
-    let mut contagem: HashMap<&str, i64> = HashMap::new();
-    for msg in &linhas {
-        if let Some((_, host)) = super::caminho_host(msg)
-            && let Some(proj) = hosts.get(host)
-        {
-            *contagem.entry(proj).or_insert(0) += 1;
-        }
-    }
-    contagem
-        .into_iter()
-        .max_by_key(|(_, n)| *n)
-        .map(|(proj, _)| proj.to_owned())
+    st.with(|c| {
+        c.query_row(
+            "SELECT projeto FROM events \
+             WHERE scope = 'access' AND ip = ?1 AND projeto != '' \
+               AND created_at >= datetime('now','-180 seconds') \
+             GROUP BY projeto ORDER BY COUNT(*) DESC LIMIT 1",
+            [ip],
+            |r| r.get(0),
+        )
+        .optional()
+    })
+    .ok()
+    .flatten()
 }
 
 /// Classifica e deixa o rastro: evento `vigia-causa` com a prova colada e,
@@ -608,7 +593,21 @@ mod tests {
     fn ip_de_painel_sem_projeto_nao_classifica_nada() {
         let a = app();
         projeto_com_host(&a);
-        access(state(&a), "203.0.113.5", "flux.bitello.xyz", "-20 seconds");
+        // Access do painel: a coluna `projeto` vem VAZIA (o router não
+        // resolveu host sem projeto) — é ela que o classificador consulta.
+        state(&a)
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO events(level, scope, message, ip, st, projeto, created_at) \
+                     VALUES ('info', 'access', ?1, ?2, 200, '', datetime('now', ?3))",
+                    rusqlite::params![
+                        "GET / 200 10ms host=flux.bitello.xyz ip=203.0.113.5",
+                        "203.0.113.5",
+                        "-20 seconds"
+                    ],
+                )
+            })
+            .unwrap();
         diagnosticar(state(&a), "203.0.113.5", 1_000);
         let n: i64 = state(&a)
             .with(|c| {
@@ -619,7 +618,7 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(n, 0, "host sem projeto não gera diagnóstico");
+        assert_eq!(n, 0, "access sem projeto na coluna não gera diagnóstico");
     }
 
     #[test]

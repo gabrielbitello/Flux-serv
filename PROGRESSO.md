@@ -2,6 +2,47 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
+## 23/11 noite — Martelada do vippers: causa raiz provada + bug morto do vigia-causa consertado
+
+O Gabriel reportou que o engenho de auto-fix (16/11) "não arruma e não dá rate
+limit". Duas camadas de resposta, ambas com prova:
+
+**A martelada em si não era dev server doente — era o LOOP DA SESSÃO EM
+ARQUIVO.** Cadeia provada com teste A/B na mesma janela de 15s (probe
+`fs.watch` no container + canário ws pelo host público): `SESSION_DRIVER=file`
+reescreve `storage/framework/sessions/<id>` a cada request/poll Livewire
+(~2s); o arquivo não é gitignored, o scanner do Tailwind v4 (varre `**/*` da
+raiz) tem ele em `scannedFiles`; cada escrita dispara o `hotUpdate` do
+`@tailwindcss/vite`, que broadcasta `{type:"full-reload"}` BARE (sem path,
+sem log — sender achado por eliminação de todos os outros senders do
+node_modules); todo browser aberto recarrega → reescreve → loop. Servidor
+saudável (vite limpo, zero erro Laravel, zero `upstream falhou`), ws ESTÁVEL
+(canário `tmp/ws-lifetime-test.ps1` com subprotocolo `vite-hmr`: 45s aberto,
+zero corte). Túnel/cloudflared/BFM inocentes desta classe. Acende quando o
+vite sobe com browser aberto no CMS de dev (todo wake); morre quando fecha o
+último tab; 3 episódios só em 23/11 (05:32 e 17:28 = browser do próprio
+Gabriel; 01:04→ do cliente, 74→94 req/min por 25 min). Fix real é no repo do
+VIPPERS (proposto, aguardando ok): `vite.config.js:59` acrescentar
+`'/storage/'` ao watch ignored — reiniciar live NÃO curaria (reaquece no
+primeiro poll). `SESSION_DRIVER=database` é o plano B.
+
+**O classificador do vigia estava MORTO desde o deploy.** Zero eventos
+`vigia-causa` em 7 dias: `projeto_dominante_do_ip` mapeava host→projeto pela
+tabela `project_hosts`, que só guarda hosts custom de `[domains]` — o host
+derivado `{projeto}-d.…` nunca entra lá (tabela VAZIA em produção), e o
+`diagnosticar` desistia em silêncio em todo incidente. Os testes mascaravam
+porque o setup registrava o host derivado manualmente — setup mentiu sobre a
+produção. Fix: o classificador lê a coluna `projeto` que o router já estampa
+em cada access (events v8) — fonte única. `crates/fluxd/src/vigia/causa.rs`;
+TRIO verde (553 tests). Gaps deixados abertos para decisão do Gabriel:
+`hot-orfao` quase inalcançável (cooldown 900s vs janela do órfão 240s) e rate
+limit por IP (a borda é 120/min + burst 100 por HOST — a martelada de 74-94/min
+em bursts nunca esvazia o bucket; enforcement no limiar do vigia seria design
+novo, bucket por host deixa 1 abusador 429ar o host inteiro).
+
+Deploy do fluxd corrigido na VM: PENDENTE de ok (binário atual é o de 16/11).
+
+
 ## 23/11 — VM um dia fora após restart do PC: cura do `aborted-saved` + sentinela de desligamento (`a1f09f2`, `bfecb12`, `f26044f`)
 
 O Gabriel reiniciou o Windows pelo menu Iniciar em 22/11 (16:36) e a VM só
