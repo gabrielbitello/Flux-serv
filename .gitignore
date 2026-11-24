@@ -1,3 +1,14 @@
 /target
 /.idea/
+/.vscode/
+/.github/copilot-instructions.md
 /.playwright-mcp/
+
+# repowise owner-digest key (local)
+.repowise/events.key
+/.mcp.json
+.repowise/
+/plugins/flux/.mcp.json
+.archify
+*/CLAUDE.md
+/.zcode/
