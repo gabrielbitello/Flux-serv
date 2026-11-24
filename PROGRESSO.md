@@ -40,7 +40,19 @@ limit por IP (a borda é 120/min + burst 100 por HOST — a martelada de 74-94/m
 em bursts nunca esvazia o bucket; enforcement no limiar do vigia seria design
 novo, bucket por host deixa 1 abusador 429ar o host inteiro).
 
-Deploy do fluxd corrigido na VM: PENDENTE de ok (binário atual é o de 16/11).
+**EXECUTADO com ok do Gabriel (23/11 ~23h local):** fix do storm aplicado no
+OVERLAY do vippers (`.flux/overlays/vite.config.js` — o `vite.config.js` da VM
+é overlay gitignored com extra_ignore na sync, não o arquivo do repo; editar o
+repo não muda o runtime) + ciclo `flux live off` → `on` → `up`. O vite detectou
+a mudança de config e reiniciou in-place (02:07:47Z). Storm MORTO provado:
+cadência do cliente caiu de ~13 loads/min para 2 req/min (só polls Livewire),
+zero page loads, canário ws recebe connected e NENHUM full-reload. Deploy do
+fluxd `4a1ad99` na VM: git archive → ~/flux-src → build release 1m43s → backup
+`/usr/local/bin/fluxd.bak-20261123-causa-fix` → swap → restart. Smoke: vigia
+ciclando (18s), 0 erro no journal, 18 events/2min, vippers-d 200 via caminho
+público (1,35s), painel 303. Pendente de decisão: reestruturação do live mode
+(`.zcode/plans/live-mode-reestruturacao.md`, material pra IA externa) e
+histórico de bugs (`.zcode/plans/historico-bugs-live-estrutura-flux.md`).
 
 
 ## 23/11 — VM um dia fora após restart do PC: cura do `aborted-saved` + sentinela de desligamento (`a1f09f2`, `bfecb12`, `f26044f`)
