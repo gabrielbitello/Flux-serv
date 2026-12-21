@@ -106,6 +106,14 @@ pub enum RebuildPolicy {
 pub struct DbSection {
     pub rebuild_policy: Option<RebuildPolicy>,
     pub seed_on_rebuild: Option<bool>,
+    /// Seeders EXTRAS do seed de dev (21/12, pedido do Gabriel — "o migrate
+    /// puxasse tudo"): classes rodadas DEPOIS do `db:seed` padrão, na ordem
+    /// declarada, cada uma num `db:seed --force --class=<classe>` separado.
+    /// `--class` SUBSTITUI o root seeder do artisan, então este campo só
+    /// ACRESCENTA ao seed base — nunca o troca. Vale em todo lugar onde o
+    /// seed de dev roda (rebuild, `flux db fresh --seed`, painel); prod
+    /// nunca. Validado em [`DbSection::extra_seeders`].
+    pub extra_seeders: Option<Vec<String>>,
     /// node/rust: comando de schema dentro do container (06); vazio = sem
     /// pipeline automático (fluxd avisa, nunca silêncio).
     pub migrate_cmd: Option<String>,
@@ -158,6 +166,28 @@ impl DbSection {
         self.rebuild_policy.unwrap_or_default()
     }
 
+    /// Seeders extras do dev, na ordem declarada. Entrada em branco é
+    /// descartada (não vira `--class=''`). Classe fora do contrato é ERRO com
+    /// a posição citada: o valor entra entre aspas simples num `sh -c`, então
+    /// só passa o que é nome de classe — letras, dígitos, `_` e `\`.
+    pub fn extra_seeders(&self) -> Result<Vec<String>, String> {
+        let mut classes = Vec::new();
+        for (i, bruta) in self.extra_seeders.iter().flatten().enumerate() {
+            let classe = bruta.trim();
+            if classe.is_empty() {
+                continue;
+            }
+            if !fqcn_valido(classe) {
+                return Err(format!(
+                    "db.extra_seeders[{i}] '{classe}' inválido — use o nome completo do seeder \
+                     (ex.: Database\\Seeders\\Local\\CmsLocalSeeder), sem '\\' inicial"
+                ));
+            }
+            classes.push(classe.to_owned());
+        }
+        Ok(classes)
+    }
+
     /// Banco próprio ligado? Default `false` — quem nunca declarou segue no
     /// flux-db global (mesmo idioma de `[temporary] enabled`).
     pub fn own(&self) -> bool {
@@ -204,6 +234,18 @@ impl DbSection {
             .map(str::trim)
             .filter(|s| !s.is_empty())
     }
+}
+
+/// Nome de classe no formato que o `--class` do artisan aceita: segmentos
+/// `[A-Za-z_][A-Za-z0-9_]*` separados por UM `\`, sem `\` inicial nem final.
+/// Cada caractere fora daqui é recusado — o valor vai para dentro de um
+/// `sh -c`, então contrato fechado aqui é o que impede shell no flux.toml.
+fn fqcn_valido(s: &str) -> bool {
+    s.split('\\').all(|seg| {
+        let mut ch = seg.chars();
+        matches!(ch.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && ch.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 /// Build de assets do projeto (02, `flux build`): comando rodado DENTRO do
@@ -878,6 +920,68 @@ rate = 500
         assert_eq!(ausente.own_image(), None, "ausente = default da plataforma");
     }
 
+    /// `[db] extra_seeders` (21/12): lista ordenada, entrada em branco
+    /// descartada e classe fora do FQCN é ERRO com a posição citada — o
+    /// valor vai entre aspas simples num `sh -c`, então nada além de nome de
+    /// classe pode passar.
+    #[test]
+    fn db_extra_seeders_mantem_a_ordem_e_recusa_o_que_nao_e_classe() {
+        let db = |src: &str| ProjectToml::parse_str(src).unwrap().db.expect("seção [db]");
+        // Ausente e lista vazia: nada muda pra quem nunca declarou.
+        assert!(db("[db]\n").extra_seeders().unwrap().is_empty());
+        assert!(
+            db("[db]\nextra_seeders = []\n")
+                .extra_seeders()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Entrada em string literal ('…') e em string básica ("…" — lá a `\`
+        // é escape do TOML, então vai dobrada).
+        let t = db(
+            "[db]\nextra_seeders = [\n  'Database\\Seeders\\Local\\CmsLocalSeeder',\n  \" Database\\\\Seeders\\\\Local\\\\PagesV2LocalSeeder \",\n  '',\n]\n",
+        );
+        assert_eq!(
+            t.extra_seeders().unwrap(),
+            vec![
+                "Database\\Seeders\\Local\\CmsLocalSeeder",
+                "Database\\Seeders\\Local\\PagesV2LocalSeeder",
+            ],
+            "ordem declarada, sem espaços nas pontas, sem a entrada em branco"
+        );
+
+        // Sem `\` é válido: o artisan resolve como Database\Seeders\<classe>.
+        assert_eq!(
+            db("[db]\nextra_seeders = [\"CmsLocalSeeder\"]\n")
+                .extra_seeders()
+                .unwrap(),
+            vec!["CmsLocalSeeder"]
+        );
+
+        // Segunda entrada inválida: o erro cita a posição real (1, não 0).
+        let segunda =
+            db("[db]\nextra_seeders = ['Database\\Seeders\\Local\\CmsLocalSeeder', 'x y']\n");
+        let err = segunda.extra_seeders().unwrap_err();
+        assert!(err.contains("db.extra_seeders[1] 'x y'"), "erro: {err}");
+
+        for ruim in [
+            r"'\Database\Seeders\Local\CmsLocalSeeder'",
+            r"'Database\Seeders\\Local\CmsLocalSeeder'",
+            r"'Database\Seeders\Local\CmsLocalSeeder\'",
+            r"'Database\Seeders\Local\Cms-LocalSeeder'",
+            r"'Database\Seeders\Local\3CmsLocalSeeder'",
+            r"'Database\Seeders\Local\CmsLocalSeeder; rm -rf /'",
+            r"'$(id)'",
+            r"'a$(id)'",
+            "\"a'b\"",
+        ] {
+            let err = db(&format!("[db]\nextra_seeders = [{ruim}]\n"))
+                .extra_seeders()
+                .expect_err("entrada fora do contrato de classe tinha de ser erro");
+            assert!(err.contains("db.extra_seeders[0]"), "{ruim}: {err}");
+        }
+    }
+
     /// O `flux.toml.example` da RAIZ do repo é o contrato user-facing do
     /// struct: descomentado, TEM de parsear sem erro (deny_unknown_fields
     /// pega chave a mais) e cobrir as chaves novas da 02. Template e struct
@@ -921,6 +1025,12 @@ rate = 500
             db.silence_window_secs(),
             5,
             "[db] silence_window_secs na 02"
+        );
+        assert_eq!(
+            db.extra_seeders()
+                .expect("o seeder do exemplo é um nome de classe válido"),
+            vec!["Database\\Seeders\\Local\\CmsLocalSeeder"],
+            "template documenta [db] extra_seeders"
         );
         let build = t.build.as_ref().expect("template documenta [build]");
         assert_eq!(build.command.as_deref(), Some("npm run build"));

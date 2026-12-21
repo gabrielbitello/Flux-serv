@@ -2,6 +2,76 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
+## 21/12 — `[db] extra_seeders`: o seed de dev puxa TODOS os seeders
+
+Pedido do Gabriel: o `vippers-d` vivia sem dados porque o `CmsLocalSeeder`
+(fixtures do CMS) não faz parte do `db:seed` padrão — cada `migrate:fresh`
+da VM recriava o dev com o mínimo. Ele queria "passar argumentos" pelo flux
+file para o migrate puxar tudo.
+
+**Desenho.** Em vez de argumento cru anexado ao `db:seed`, a chave é uma
+LISTA ordenada de seeders extras — `[db] extra_seeders` —, mesmo idioma do
+`[sync] extra_ignore` (só acrescenta). Motivo verificado na fonte do
+Laravel 12.x (`SeedCommand`, via `gh api`): `--class` é `VALUE_OPTIONAL` com
+default `Database\Seeders\DatabaseSeeder` e o valor dado SUBSTITUI o root
+seeder — um `--class=…CmsLocalSeeder` anexado ao seed padrão descartaria o
+seed base, o oposto de "tudo". E o vippers tem 10 seeders em
+`database/seeders/Local/`, então lista, não string.
+
+**Entregue.**
+- `flux-common/src/config.rs`: `DbSection::extra_seeders` — ordem declarada,
+  entrada em branco descartada, classe fora do FQCN (letras, dígitos, `_`,
+  `\`) é erro com a posição citada.
+- `fluxd/src/migrations.rs`: `passos_seed` (pura: `db:seed --force` e depois
+  um `--class='<classe>'` por extra) + `sembrar_dev` — fonte única do seed de
+  dev; rebuild e `fresh_dev_forcado` executam a MESMA lista. O evento ganhou
+  a marca `+N extra_seeders`, derivada da lista que rodou.
+- `fluxd/src/panel/acoes.rs`: ação Seed do painel roda a mesma sequência
+  (dev-only — prod já era barrado pela matriz prod ⊆ dev).
+- Docs: `flux.toml.example` (o teste do template cobre a chave nova),
+  `docs/configuration.md`, `docs/database.md` (a seção Seed foi reescrita;
+  path stale `src/db.rs` → `src/migrations.rs`), `docs/getting-started.md`,
+  linha R7 do `docs/status.md`.
+
+**Mudança de comportamento DECLARADA.** `flux db fresh --seed` (e o
+"Fresh + seed" do painel) deixou de ser um `migrate:fresh --force --seed`
+único: agora é `migrate:fresh --force` + seed como exec separado, igual ao
+rebuild — cada seeder com saída própria e exit checado diretamente.
+
+**Armadilhas (provadas, não presumidas).**
+1. `sh -c` come o `\` de classe sem aspas: com um `php` falso ecoando argv,
+   `--class=Database\Seeders\Local\CmsLocalSeeder` chegou como
+   `DatabaseSeedersLocalCmsLocalSeeder`; entre aspas simples chegou intacto.
+   Por isso a classe vai entre `'…'` e é validada antes de qualquer exec.
+2. Em string básica do TOML (`"…"`) a `\` é escape: `"Database\Seeders…"`
+   nem parseia. Usar string literal (`'…'`) ou `\\`.
+3. Chave nova exige binário novo DOS DOIS lados: o CLI também parseia o
+   flux.toml com `deny_unknown_fields` — declarar `extra_seeders` com o CLI
+   antigo quebra `flux` no projeto com "unknown field".
+
+**Verificação.** TRIO verde: `cargo fmt --check` (exit 0), `cargo clippy
+--workspace -- -D warnings` (exit 0), `cargo test --workspace` (exit 0, 545
+testes; 4 novos/estendidos). NÃO commitado e NÃO deployado: o fluxd da VM e
+o CLI do Windows ainda são os antigos — a chave só vale após rebuild do CLI
+(`target/release` + cópia em `.flux\bin`) e deploy do fluxd, com autorização.
+Uso no vippers: `extra_seeders = ['Database\Seeders\Local\CmsLocalSeeder']`
+no `[db]` do flux.toml (gitignored) e um `flux db fresh dev --yes --seed`.
+
+**Incidentais (relatados, não corrigidos).**
+- `flux.toml.example` diz `seed_on_rebuild` "Default: false"; o código dá
+  `true` (`resolver_seed(None, None)`, testado) e a tabela de config diz
+  `true`.
+- `docs/getting-started.md` diz que banco dev NOVO "is rebuilt"; o código
+  (`acao_dev(Auto, 0, novas)`) só MIGRA — banco dev recém-criado não é
+  semeado na policy padrão. Seed só roda em rebuild (migration mutada,
+  `always` ou `flux db fresh --seed`).
+- Skill `plugins/flux/skills/flux/SKILL.md:65` lista `image_guard` em `[db]`
+  (não existe no struct) e omite `image`, `expose` e agora `extra_seeders` —
+  skill não é editada sem proposta aprovada.
+- Warnings pré-existentes só no build de teste: `panel/formato.rs:130/142`
+  (`dot`, `badge_level` sem uso) e `panel/tests.rs:1990` (ponto-e-vírgula).
+- `flux db seed` no CLI segue stub (o do painel é o real).
+
 ## 23/11 noite — Martelada do vippers: causa raiz provada + bug morto do vigia-causa consertado
 
 O Gabriel reportou que o engenho de auto-fix (16/11) "não arruma e não dá rate

@@ -8,6 +8,9 @@
 //! evento). Precedência: CLI (`Some`) > toml `[db].seed_on_rebuild` > default
 //! da spec (true). PROD NUNCA semeia — nem com `Some(true)`: o parâmetro não
 //! alcança o caminho de prod (05: "nunca aplicar seed em prod").
+//! Seeders extras (21/12): `[db] extra_seeders` rodam DEPOIS do `db:seed`
+//! padrão, um exec por classe — o `--class` troca o root seeder do artisan,
+//! então "tudo" é a SEQUÊNCIA, não um argumento anexado ao seed padrão.
 //!
 //! Janela de silêncio (5 s sem mutação, inotify) pertence ao fluxo de sync
 //! (F2) — quem chama `ensure_schema` já passou pela janela.
@@ -150,10 +153,13 @@ pub async fn ensure_schema_com_seed(
         .as_ref()
         .map(|d| d.rebuild_policy())
         .unwrap_or_default();
+    let extras = extras_do_toml(name, &toml)?;
+    // A decisão do seed é pura e fica aqui; `ensure_laravel` só executa.
+    let passos = passos_seed(seed_on_rebuild, &extras);
 
     match framework {
         flux_common::framework::Framework::Laravel => {
-            ensure_laravel(docker, st, name, env, files, seed_on_rebuild, policy).await
+            ensure_laravel(docker, st, name, env, files, &passos, policy).await
         }
         _ => match migrate_cmd {
             Some(cmd) if !cmd.is_empty() => {
@@ -188,7 +194,9 @@ async fn ensure_laravel(
     name: &str,
     env: Env,
     files: &[(String, String)],
-    seed_on_rebuild: bool,
+    // Passos do seed de dev já decididos (`passos_seed`): vazio = sem seed.
+    // Só o rebuild de dev executa; prod nunca semeia.
+    passos: &[String],
     policy: RebuildPolicy,
 ) -> Result<SchemaOutcome, String> {
     let applied = st.migration_rows(name, env).map_err(|e| e.to_string())?;
@@ -280,18 +288,8 @@ async fn ensure_laravel(
                     if code != 0 {
                         return Err(format!("{name}/dev: migrate:fresh falhou (exit {code})"));
                     }
-                    let mut saida_seed = String::new();
-                    if seed_on_rebuild {
-                        let (out, code) =
-                            exec_in_container(docker, name, env, "php artisan db:seed --force")
-                                .await?;
-                        if code != 0 {
-                            return Err(format!(
-                                "{name}/dev: db:seed falhou após o fresh (exit {code}): {out}"
-                            ));
-                        }
-                        saida_seed = out;
-                    }
+                    // Seed padrão + `[db] extra_seeders`, um exec por passo.
+                    let saida_seed = sembrar_dev(docker, name, passos).await?;
                     st.clear_migrations(name, env).map_err(|e| e.to_string())?;
                     for (f, sha) in files {
                         st.record_migration(name, env, f, sha)
@@ -316,12 +314,16 @@ async fn ensure_laravel(
                     } else {
                         format!("{motivo}: {:?}", plan.mutated)
                     };
+                    // O que semeou além do padrão fica dizível no evento — a
+                    // marca sai da MESMA lista que rodou.
+                    let marca = marca_extras(passos);
                     events::event(
                         st,
                         "info",
                         "db",
                         &format!(
-                            "{name}/dev: banco reconstruído ({causa}; seed={seed_on_rebuild}{sufixo_seed})"
+                            "{name}/dev: banco reconstruído ({causa}; seed={}{marca}{sufixo_seed})",
+                            !passos.is_empty()
                         ),
                     );
                     Ok(SchemaOutcome::LaravelRan {
@@ -400,9 +402,12 @@ async fn exec_in_container(
 
 /// Fresh FORÇADO de dev por comando (`flux db fresh`, pedido do Gabriel
 /// 14/10): reconstrói o schema MESMO sem migration mutada, com seed
-/// controlável (mesma precedência da pipeline). PROD NUNCA: bloqueio
-/// incondicional antes de qualquer efeito (05). Framework não-laravel =
-/// erro honesto (não há `fresh` genérico fora do artisan).
+/// controlável (mesma precedência da pipeline) e os MESMOS passos do rebuild
+/// (`sembrar_dev`: seed padrão + `[db] extra_seeders`). Mudança DECLARADA
+/// (21/12): antes era um `migrate:fresh --force --seed` só, sem extras.
+/// PROD NUNCA: bloqueio incondicional antes de qualquer efeito (05).
+/// Framework não-laravel = erro honesto (não há `fresh` genérico fora do
+/// artisan).
 pub async fn fresh_dev_forcado(
     docker: &Docker,
     st: &State,
@@ -420,15 +425,18 @@ pub async fn fresh_dev_forcado(
         ));
     }
     let seed_ligado = resolver_seed(seed, toml.db.as_ref().and_then(|d| d.seed_on_rebuild));
-    let cmd = if seed_ligado {
-        "php artisan migrate:fresh --force --seed"
-    } else {
-        "php artisan migrate:fresh --force"
-    };
-    let (output, code) = exec_in_container(docker, name, Env::Dev, cmd).await?;
+    let extras = extras_do_toml(name, &toml)?;
+    // MESMOS passos do rebuild (fonte única): `migrate:fresh` sem a flag
+    // `--seed`, e o seed como exec separado — padrão + `[db] extra_seeders`.
+    let cmd = "php artisan migrate:fresh --force";
+    let (out_fresh, code) = exec_in_container(docker, name, Env::Dev, cmd).await?;
     if code != 0 {
-        return Err(format!("{name}/dev: {cmd} falhou (exit {code}): {output}"));
+        return Err(format!(
+            "{name}/dev: {cmd} falhou (exit {code}): {out_fresh}"
+        ));
     }
+    let passos = passos_seed(seed_ligado, &extras);
+    let out_seed = sembrar_dev(docker, name, &passos).await?;
     // Fresh apagou TODAS as tabelas — a trilha de migrations aplicadas também.
     st.clear_migrations(name, Env::Dev)
         .map_err(|e| e.to_string())?;
@@ -437,10 +445,76 @@ pub async fn fresh_dev_forcado(
         "warn",
         "db",
         &format!(
-            "{name}/dev: RECONSTRUÍDO por comando ({cmd}) — dados de dev apagados, seed={seed_ligado}"
+            "{name}/dev: RECONSTRUÍDO por comando ({cmd}; seed={}{}) — dados de dev apagados",
+            !passos.is_empty(),
+            marca_extras(&passos)
         ),
     );
-    Ok(output)
+    Ok([out_fresh, out_seed]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Seeders extras de `[db] extra_seeders`, validados — o erro cita o projeto.
+pub(crate) fn extras_do_toml(name: &str, toml: &ProjectToml) -> Result<Vec<String>, String> {
+    match toml.db.as_ref() {
+        Some(d) => d.extra_seeders(),
+        None => Ok(Vec::new()),
+    }
+    .map_err(|e| format!("flux.toml de {name} inválido: {e}"))
+}
+
+/// Passos de seed do DEV, nesta ordem: o `db:seed` padrão e depois cada
+/// seeder de `[db] extra_seeders`, um exec por classe. É uma SEQUÊNCIA e não
+/// um argumento a mais no seed padrão porque o `--class` do artisan troca o
+/// root seeder (`Database\Seeders\DatabaseSeeder`) — anexado ao `db:seed`,
+/// ele descartaria o seed base. A classe vai entre ASPAS SIMPLES: sem elas o
+/// `sh -c` de `exec_in_container` come o `\` do namespace (`\S` vira `S`).
+/// `seed = false` (CLI `--no-seed` ou `seed_on_rebuild = false`) desliga os
+/// extras junto — nada semeia. Pura, para teste sem engine.
+pub(crate) fn passos_seed(seed: bool, extras: &[String]) -> Vec<String> {
+    if !seed {
+        return Vec::new();
+    }
+    let mut passos = vec!["php artisan db:seed --force".to_owned()];
+    passos.extend(
+        extras
+            .iter()
+            .map(|classe| format!("php artisan db:seed --force --class='{classe}'")),
+    );
+    passos
+}
+
+/// `+N extra_seeders` quando a lista de passos passa do seed padrão — a
+/// marca sai da MESMA lista que rodou, então nunca discorda do evento.
+fn marca_extras(passos: &[String]) -> String {
+    match passos.len() {
+        0..=1 => String::new(),
+        n => format!(" +{} extra_seeders", n - 1),
+    }
+}
+
+/// Semeia o DEV executando os passos de `passos_seed`, um exec por passo: a
+/// saída de cada seeder aparece e a falha de qualquer um reprova com o
+/// passo e a saída — nunca engolida no exit de outro comando. Lista vazia =
+/// nada semeia. Só chamado logo após um `migrate:fresh`. Devolve a saída
+/// concatenada.
+async fn sembrar_dev(docker: &Docker, name: &str, passos: &[String]) -> Result<String, String> {
+    let mut saidas = Vec::new();
+    for passo in passos {
+        let (out, code) = exec_in_container(docker, name, Env::Dev, passo).await?;
+        if code != 0 {
+            return Err(format!(
+                "{name}/dev: {passo} falhou após o fresh (exit {code}): {out}"
+            ));
+        }
+        if !out.is_empty() {
+            saidas.push(out);
+        }
+    }
+    Ok(saidas.join("\n"))
 }
 
 #[cfg(test)]
@@ -526,6 +600,74 @@ mod tests {
         assert!(
             resolver_seed(None, None),
             "CLI e toml ausentes = default da spec 05 (true) — fresh de dev semeia por padrão"
+        );
+    }
+
+    /// Seed de dev = `db:seed` padrão e DEPOIS cada `[db] extra_seeders`,
+    /// um exec por classe — o `--class` do artisan SUBSTITUI o root seeder,
+    /// por isso não existe argumento único. Classe entre aspas simples: sem
+    /// elas o `sh -c` come o `\` do namespace. Seed desligado = nada semeia.
+    #[test]
+    fn passos_seed_padrao_primeiro_depois_extras_entre_aspas_simples() {
+        assert!(passos_seed(false, &[]).is_empty(), "seed desligado");
+        assert_eq!(
+            passos_seed(true, &[]),
+            vec!["php artisan db:seed --force".to_owned()],
+            "sem extras = comportamento de sempre"
+        );
+        let extras = vec![
+            "Database\\Seeders\\Local\\CmsLocalSeeder".to_owned(),
+            "Database\\Seeders\\Local\\PagesV2LocalSeeder".to_owned(),
+        ];
+        assert_eq!(
+            passos_seed(true, &extras),
+            vec![
+                "php artisan db:seed --force".to_owned(),
+                "php artisan db:seed --force --class='Database\\Seeders\\Local\\CmsLocalSeeder'".to_owned(),
+                "php artisan db:seed --force --class='Database\\Seeders\\Local\\PagesV2LocalSeeder'".to_owned(),
+            ],
+            "ordem declarada, cada classe num passo próprio"
+        );
+        assert!(
+            passos_seed(false, &extras).is_empty(),
+            "--no-seed desliga os extras junto"
+        );
+    }
+
+    /// Os extras saem do toml já validados com o projeto citado, e o evento
+    /// só marca `+N extra_seeders` quando o seed roda de fato.
+    #[test]
+    fn extras_do_toml_e_a_marca_do_evento_seguem_o_seed() {
+        let sem = ProjectToml::parse_str("name = \"vippers\"\n").unwrap();
+        assert!(extras_do_toml("vippers", &sem).unwrap().is_empty());
+
+        let com = ProjectToml::parse_str(
+            "name = \"vippers\"\n[db]\nextra_seeders = ['Database\\Seeders\\Local\\CmsLocalSeeder']\n",
+        )
+        .unwrap();
+        let extras = extras_do_toml("vippers", &com).unwrap();
+        assert_eq!(extras.len(), 1);
+        // A marca vem da lista que roda: só aparece com extras E seed ligado.
+        assert_eq!(
+            marca_extras(&passos_seed(true, &extras)),
+            " +1 extra_seeders"
+        );
+        assert_eq!(
+            marca_extras(&passos_seed(false, &extras)),
+            "",
+            "seed desligado = sem marca"
+        );
+        assert_eq!(
+            marca_extras(&passos_seed(true, &[])),
+            "",
+            "sem extras = sem marca"
+        );
+
+        let ruim = ProjectToml::parse_str("[db]\nextra_seeders = ['rm -rf /']\n").unwrap();
+        let err = extras_do_toml("vippers", &ruim).unwrap_err();
+        assert!(
+            err.starts_with("flux.toml de vippers inválido: db.extra_seeders[0]"),
+            "erro: {err}"
         );
     }
 }

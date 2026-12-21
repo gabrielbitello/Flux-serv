@@ -316,16 +316,15 @@ async fn rodar(
     match acao {
         // artisan direto no container app (mesma via do exec da :7420).
         Acao::Migrate => rodar_cmd(&app, &docker, nome, env, &cmd_migrate(&toml)?, nome).await,
+        // Seed (dev-only pela matriz prod ⊆ dev): o MESMO caminho do rebuild —
+        // `db:seed` padrão e depois cada `[db] extra_seeders`. Falha num passo
+        // interrompe os seguintes.
         Acao::Seed => {
-            rodar_cmd(
-                &app,
-                &docker,
-                nome,
-                env,
-                "php artisan db:seed --force",
-                nome,
-            )
-            .await
+            let extras = crate::migrations::extras_do_toml(nome, &toml)?;
+            for passo in crate::migrations::passos_seed(true, &extras) {
+                rodar_cmd(&app, &docker, nome, env, &passo, nome).await?;
+            }
+            Ok(())
         }
         Acao::Optimize => {
             rodar_cmd(&app, &docker, nome, env, "php artisan optimize:clear", nome).await
