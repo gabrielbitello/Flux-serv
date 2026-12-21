@@ -1987,7 +1987,7 @@ async fn manter_conectado_estende_o_cookie() {
             .and_then(|p| p.trim().strip_prefix("Max-Age="))
             .and_then(|n| n.parse::<u64>().ok())
             .unwrap_or(0)
-    };
+    }
     assert_eq!(
         max_age(&app, format!("password={SENHA_DE_TESTE}&manter=1")).await,
         30 * 24 * 60 * 60,
