@@ -49,28 +49,73 @@ rebuild — cada seeder com saída própria e exit checado diretamente.
    flux.toml com `deny_unknown_fields` — declarar `extra_seeders` com o CLI
    antigo quebra `flux` no projeto com "unknown field".
 
-**Verificação.** TRIO verde: `cargo fmt --check` (exit 0), `cargo clippy
---workspace -- -D warnings` (exit 0), `cargo test --workspace` (exit 0, 545
-testes; 4 novos/estendidos). NÃO commitado e NÃO deployado: o fluxd da VM e
-o CLI do Windows ainda são os antigos — a chave só vale após rebuild do CLI
-(`target/release` + cópia em `.flux\bin`) e deploy do fluxd, com autorização.
-Uso no vippers: `extra_seeders = ['Database\Seeders\Local\CmsLocalSeeder']`
-no `[db]` do flux.toml (gitignored) e um `flux db fresh dev --yes --seed`.
+**Verificação.** TRIO verde antes de cada commit: `cargo fmt --check`,
+`cargo clippy --workspace -- -D warnings` e `cargo test --workspace` (exit
+0; 545 testes, 3 novos + 1 estendido; build de teste sem nenhum warning
+depois das pendências abaixo). Commit `a7e3bc8` (master, sem push).
 
-**Incidentais (relatados, não corrigidos).**
-- `flux.toml.example` diz `seed_on_rebuild` "Default: false"; o código dá
-  `true` (`resolver_seed(None, None)`, testado) e a tabela de config diz
-  `true`.
-- `docs/getting-started.md` diz que banco dev NOVO "is rebuilt"; o código
-  (`acao_dev(Auto, 0, novas)`) só MIGRA — banco dev recém-criado não é
-  semeado na policy padrão. Seed só roda em rebuild (migration mutada,
-  `always` ou `flux db fresh --seed`).
-- Skill `plugins/flux/skills/flux/SKILL.md:65` lista `image_guard` em `[db]`
-  (não existe no struct) e omite `image`, `expose` e agora `extra_seeders` —
-  skill não é editada sem proposta aprovada.
-- Warnings pré-existentes só no build de teste: `panel/formato.rs:130/142`
-  (`dot`, `badge_level` sem uso) e `panel/tests.rs:1990` (ponto-e-vírgula).
-- `flux db seed` no CLI segue stub (o do painel é o real).
+**Entregue em produção (mesma sessão, autorizado pelo Gabriel no modal).**
+- Ordem que mordia, ao contrário: o `flux.toml` do vippers foi alterado
+  ANTES dos binários e, comprovado, todo `flux` na pasta do projeto falhava
+  com `unknown field extra_seeders` (`contexto.rs:63`). Watch, sync e o site
+  seguem normais nessas horas — o `flux watch` não lê o toml.
+- CLI: `cargo build --release -p flux-cli` → `target/release/flux.exe`, que
+  é o que o shim `~/bin/flux` executa. As cópias de `~/.flux/bin` (watch,
+  flux-vm, sentinela) NÃO foram tocadas — nenhuma delas precisa desta chave.
+- fluxd: `git archive HEAD | ssh … "tar xf - -C ~/flux-src"` (sha sem `\r`
+  bate com o HEAD), build 66 s no pin 1.92.0, backup
+  `fluxd.bak-20261221-extra-seeders`, install + restart. O script do deploy
+  faz ROLLBACK sozinho se o smoke falhar (3 s de `active` + painel 303, ou
+  repõe o backup e reinicia): o restart corta a rota do zcode-api, então a
+  sessão que deploya pode perder a própria conexão no pior caso. Smoke
+  verde em 3 s, journal sem erro.
+- Registro do toml novo: `POST /projects` direto (o que o `flux up` faz no
+  passo [2/5]); hash `20366625e2d8` conferido no estado do fluxd.
+- Fresh + seed: dump ANTES
+  (`db-backups/vippers_dev-pre-fresh-20261221-extra-seeders.sql`, 3,5 MB,
+  209 tabelas — o dev tinha 47 corridas, semeadas à mão por outra sessão),
+  depois `POST /projects/vipers/fresh` `{env: dev, seed: true}`: **197 s**,
+  200. Evento `RECONSTRUÍDO por comando (php artisan migrate:fresh --force;
+  seed=true +1 extra_seeders)`. Saída em dois blocos de seed: `migrate:fresh`
+  (drop 11 s; 527 migrations, contra 521 antes), `db:seed`
+  padrão com 27 seeders (1 em `Local/`), `--class=CmsLocalSeeder` com 13
+  seeders de `Local/` (RideDashboard, SchedulerAgenda, SchedulerDrivers…).
+  Depois: 47 corridas, 7 clientes, 7 usuários — idêntico ao antes, agora
+  reproduzido do zero pela pipeline. `/up` e `/cms/login` 200 em seguida.
+
+**Bug latente achado (NÃO corrigido — anterior a esta feature):** o CLI
+chama `POST /projects/{name}/fresh` e `POST /projects/{name}/schema` pelo
+`call` padrão, teto de **30 s** (`flux-cli/src/api.rs:24`, `:685`, `:936`). O
+fresh levou 197 s; um rebuild disparado dentro do `flux up` (migration
+mutada) cai no mesmo teto. Estourado, o CLI fecha a conexão com o pipeline
+no meio. Por isso o fresh desta sessão foi disparado por cliente próprio
+(script python descartável: mesmo endpoint e token, teto de 900 s), e não
+pelo `flux db fresh`. Correção natural: teto próprio para `fresh` e
+`schema`, como o `EXEC_TIMEOUT` do `exec` — pedido separado.
+
+**Pendências fechadas (autorização "pode fazer tudo").**
+- `flux.toml.example`: `seed_on_rebuild` default `true` (código e spec
+  concordam) e `rebuild_policy = auto` descrito certo (rebuild só com
+  migration APLICADA mutada; migration nova migra incremental).
+- `docs/getting-started.md`: banco dev novo não é rebuild — só migra. A
+  spec 05 (linhas 136, 147 e 200) diz o mesmo que o código; a doc é que
+  estava errada, e foi corrigida. O comportamento não mudou.
+- Skill do plugin: lista de `[db]` corrigida (saiu `image_guard`, que não
+  existe no struct; entraram `image`, `expose` e `extra_seeders`) +
+  changelog de 21/12.
+- Warnings do build de teste: `dot` e `badge_level` apagados de
+  `panel/formato.rs` (zero referências no workspace; órfãos desde o rework
+  do dashboard) junto com o import de `ContainerState`; ponto-e-vírgula
+  sobrando depois da fn aninhada em `panel/tests.rs`.
+
+**Seguem abertos (relatados).**
+- `flux db seed` no CLI é stub (o do painel é o real). A tabela de comandos
+  de `docs/database.md` ainda diz que `db status` é stub — é real.
+- Depois de um fresh a trilha de migrations do fluxd fica vazia por design:
+  o próximo `flux up` roda `migrate` (sem trabalho) e regrava os hashes.
+- No vippers, `Local\PressMentionSeeder` roda nos dois blocos (chamado pelo
+  `DatabaseSeeder` e pela cadeia do `CmsLocalSeeder`). Inofensivo enquanto
+  idempotente; é decisão do repo do vippers.
 
 ## 23/11 noite — Martelada do vippers: causa raiz provada + bug morto do vigia-causa consertado
 

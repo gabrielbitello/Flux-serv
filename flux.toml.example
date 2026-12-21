@@ -30,10 +30,11 @@
 # Database (05). Prod is NEVER rebuilt — there is no flag for that, by design.
 # ---------------------------------------------------------------------------
 #[db]
-# When to rebuild the dev database on schema change: auto | always | never.
-# Default: auto (rebuild only when a migration is new or mutated).
+# When to rebuild the dev database: auto | always | never.
+# Default: auto (rebuild only when an APPLIED migration was mutated; new
+# migrations are applied incrementally, without seed).
 #rebuild_policy = "auto"
-# Run seeders after a dev rebuild. Default: false.
+# Run seeders after a dev rebuild. Default: true.
 #seed_on_rebuild = false
 # EXTRA dev seeders, run in this order AFTER the default `db:seed`, each one
 # as its own `db:seed --force --class=<entry>` — for projects that keep

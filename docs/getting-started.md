@@ -78,8 +78,9 @@ What it does, in order (from `crates/flux-cli/src/main.rs`, `up`):
    visible in the panel.
 6. **Migrations** — the CLI collects `database/migrations/*.php` (name +
    sha256, chronological order) and sends them to
-   `POST /projects/{name}/schema`. A dev database that is new or whose
-   migration set changed is rebuilt; prod only applies. Seed precedence:
+   `POST /projects/{name}/schema`. New migrations are applied incrementally
+   (no seed); a dev database whose applied migrations changed is rebuilt,
+   and prod only applies. Seed precedence:
    `--seed`/`--no-seed` flag > `[db] seed_on_rebuild` > default (seed on
    dev rebuild). Seed never runs in prod. Projects that keep fixture
    seeders outside `DatabaseSeeder` list them in `[db] extra_seeders` —
