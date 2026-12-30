@@ -239,14 +239,16 @@ async fn acordar(app: Arc<AppState>, args: &Value) -> Result<Value, String> {
             corpo_json(api::project_status(State(app.clone()), Path(projeto.clone())).await).await
             && let Some(estado) = st["dev_container_state"].as_str().map(str::to_owned)
         {
-            let running = estado == "running";
+            let de_pe = flux_common::mcp::dev_de_pe(&estado);
             estado_final = Some(estado);
-            if running {
+            if de_pe {
                 break;
             }
         }
     }
-    let acordou = estado_final.as_deref() == Some("running");
+    let acordou = estado_final
+        .as_deref()
+        .is_some_and(flux_common::mcp::dev_de_pe);
     Ok(json!({
         "aceito": aceito["started"],
         "project": aceito["project"],
@@ -257,7 +259,7 @@ async fn acordar(app: Arc<AppState>, args: &Value) -> Result<Value, String> {
         "dica": if acordou {
             "dev acordado — flux_status detalha"
         } else {
-            "não chegou a `running` no teto — build frio demora minutos; siga com flux_status/flux_logs"
+            "não chegou a `awake` no teto — build frio demora minutos; siga com flux_status/flux_logs"
         }
     }))
 }
