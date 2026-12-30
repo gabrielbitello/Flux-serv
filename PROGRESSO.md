@@ -2,7 +2,7 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
-## 30/12 — Rádio sob o Flux, ponta fluxd: `.env` como `--env-file`, túnel de websocket em qualquer path e a corrida sono × wake (`6d99415`, `e23d192`, `508421f`, `73f399a`)
+## 30/12 — Rádio sob o Flux, ponta fluxd: `.env` como `--env-file`, túnel de websocket em qualquer path e a corrida sono × wake (`6d99415`, `e23d192`, `508421f`, `73f399a`, `6452f32`)
 
 Origem: ao subir o djm pelo Flux (28/12) o rádio não funcionava inteiro.
 Três buracos eram daqui, medidos na VM, e viraram a Fase 4 de um plano de 4
@@ -94,19 +94,44 @@ copiar o backup por cima do binário e reiniciar o serviço.
   eventos `up aceito (202)` → 8 services → `subiu` em 3 s, nenhum
   container recriado (mesmo `StartedAt` nos 8); `flux doctor` verde em
   todos os itens.
+- **Ocorrência NATURAL da corrida, ainda em 30/12:** às 20:46:30 o djm
+  dormiu por ociosidade e o sweep parava os containers um a um; às
+  20:46:45 um pedido de verdade (aparelho do Gabriel) chegou NO MEIO do
+  sweep — o wake listou worker e scheduler como rodando e os pulou, o
+  sweep os terminou de parar às 20:46:55; às 20:48:17 a confirmação religou
+  os dois (`confirmação pós-wake religou 2 container(s)` + `1`). Sem o
+  conserto seria o incidente de 28/12 de novo, na sessão dele.
+
+**Publicação (ordem do Gabriel em 2026-12-30).** Branch publicada e PR #4
+aberto contra a master; CI verde nos dois jobs (`test` 2m46s, `test-engine`
+3m17s — a master estava vermelha desde ≥ 25/11). A aprovação formal não é
+possível pela conta do autor (o GitHub recusa "approve your own pull
+request"); o veredito da revisão delegada está em comentário no PR. O merge
+fica com ele.
+
+**Fechado no portão (autorizado pelo Gabriel em 2026-12-30, commit
+`6452f32`).** `flux_acordar` devolvia `acordou: false` com o projeto de pé
+(visto ao vivo no djm: `estado_final "awake"`, `acordou false`, e a dica
+mandando esperar build frio). Os dois transportes da tool — HTTP no fluxd e
+stdio no CLI — comparavam `dev_container_state` com `"running"`, rótulo do
+Docker que a API nunca emite: o rótulo dela é `"awake"` (rodando E com o
+health respondendo, `docker::estado_dev_rotulado`). Um predicado só no
+`flux-common` (`dev_de_pe`) alimenta os dois, e a dica nomeia o rótulo que
+espera.
 
 **Seguem abertos (relatados, não tocados).**
-- Branch NÃO publicada: push é ordem explícita do Gabriel (leva os 3
-  commits locais dele).
-- `flux_acordar` (tool MCP) devolve `acordou: false` com o projeto
-  acordado: compara `dev_container_state` com `"running"`, mas o estado é
-  `"awake"` — e a dica manda esperar build frio
-  (`crates/fluxd/src/mcp.rs:242`).
-- Achados do lado do app (repo djm), fora deste plano: reinício fantasma da
-  saída do rádio em silêncio e corrida no "cache zumbi" de
-  `RadioState::syncOutput`; o container do scheduler ignora SIGTERM (php
-  como PID 1, sem `init: true`) e cada parada dele custa os 10 s de
-  carência.
+- Motor do rádio do djm (liquidsoap) morreu às 20:23 UTC de 30/12 — exceção
+  no encode da saída HLS quando o cast do Spotify secou — e ficou no chão
+  com o projeto acordado: o fluxd força `restart: "no"` em dev (o sono
+  controla o ciclo) e só religa container caído na janela da confirmação
+  pós-wake. Proposta pendente: vigia de container caído em projeto acordado.
+- Dois pedidos no mesmo instante do wake agendam duas confirmações (o evento
+  sai em dobro; religar é idempotente) — ruído no registro, deduplicar se
+  incomodar.
+- Achados do lado do app (repo djm), fechados lá em 30/12 por ordem dele:
+  reinício fantasma da saída em silêncio e a corrida no "cache zumbi" de
+  `RadioState::syncOutput` (500 no `/radio/state`); `init: true` no
+  scheduler (php como PID 1 ignorava SIGTERM — 10 s de carência por parada).
 
 ## 21/12 — `[db] extra_seeders`: o seed de dev puxa TODOS os seeders
 
