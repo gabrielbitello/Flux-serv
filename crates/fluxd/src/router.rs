@@ -327,8 +327,11 @@ async fn handle(State((app, panel)): State<(Arc<AppState>, Router)>, req: Reques
         let env = host_env(&host);
         use crate::decision::HostSource as _;
         let _ = app.state.touch_interaction(&nome, env);
+        // `acordador` só consulta o estado no laço de espera; o wake em si é
+        // o de todo o fluxd (religa + confirmação pós-wake).
         let acordador = DockerSource::new(d, &app.state);
-        if let Err(e) = acordador.wake(&nome, env).await {
+        let confirmacao = std::time::Duration::from_secs(crate::docker::CONFIRMACAO_WAKE_SECS);
+        if let Err(e) = crate::docker::wake_com_confirmacao(&app, &nome, env, confirmacao).await {
             tracing::warn!("hold: wake de {nome} falhou: {e}");
         }
         let prazo =
@@ -493,8 +496,9 @@ async fn handle(State((app, panel)): State<(Arc<AppState>, Router)>, req: Reques
                 let env = host_env(&host);
                 let nome = name.clone();
                 tokio::spawn(async move {
-                    let src = DockerSource::new(d.clone(), &st.state);
-                    match src.wake(&nome, env).await {
+                    let confirmacao =
+                        std::time::Duration::from_secs(crate::docker::CONFIRMACAO_WAKE_SECS);
+                    match crate::docker::wake_com_confirmacao(&st, &nome, env, confirmacao).await {
                         Ok(acordou) => {
                             cooldown_se_acordou(&st, &nome, env, acordou);
                             // Feature 19/10: acordou = religa o live de dev
