@@ -11,7 +11,11 @@
 //!   resto de credencial vem do `.env` exclusivo da VM (02/09). Projeto com
 //!   `[db] own = true` (21/10) recebe em vez disso o pacote DB_* completo
 //!   apontando pro container dedicado do grupo (`flux-db-{grupo}`, banco.rs)
-//!   — e o phpmyadmin do compose ganha `PMA_HOST` para o mesmo alvo.
+//!   — e o phpmyadmin do compose ganha `PMA_HOST` para o mesmo alvo;
+//! - `.env` do projeto como `--env-file` em TODO compose (`args_base`): a
+//!   interpolação de `${...}` não depende da pasta do primeiro `-f`. Compose
+//!   em `docker/` (layout de template) lia as variáveis vazias (28/12: app
+//!   sem `APP_KEY`, pi sem chave).
 //!
 //! Os nomes dos services vêm do PRÓPRIO engine (`docker compose config
 //! --services`) — sem parse de YAML aqui (zero dep nova; o engine é a
@@ -317,6 +321,28 @@ pub struct InjecaoDb {
     pub password: String,
 }
 
+/// Args base de TODO `docker compose` do fluxd (fonte única): `-p`, o `.env`
+/// do projeto como `--env-file` e o(s) `-f`.
+///
+/// `--env-file`: o Compose resolve o `.env` padrão pela pasta do PRIMEIRO
+/// `-f`. Com o compose em `docker/` (layout herdado de templates), as
+/// `${...}` chegavam vazias nos services — app sem `APP_KEY`, pi sem chave.
+/// Amarrado no `.env` exclusivo da VM (02/09), a interpolação fica certa
+/// esteja o compose onde estiver. Só entra quando o arquivo existe: sem ele o
+/// engine segue com a resolução padrão (`--env-file` de arquivo ausente é
+/// erro do Compose).
+fn args_base(dir: &Path, compose: &Path, projeto: &str) -> Vec<String> {
+    let mut args = vec!["compose".to_owned(), "-p".to_owned(), projeto.to_owned()];
+    let env = dir.join(".env");
+    if env.is_file() {
+        args.push("--env-file".to_owned());
+        args.push(env.to_string_lossy().into_owned());
+    }
+    args.push("-f".to_owned());
+    args.push(compose.to_string_lossy().into_owned());
+    args
+}
+
 /// Renderiza o compose efetivo do projeto via o engine (só leitura).
 pub async fn render_config(
     dir: &Path,
@@ -324,9 +350,7 @@ pub async fn render_config(
     projeto: &str,
 ) -> Result<Vec<ServiceRender>, String> {
     let saida = tokio::process::Command::new("docker")
-        .args(["compose", "-p", projeto])
-        .arg("-f")
-        .arg(compose)
+        .args(args_base(dir, compose, projeto))
         .args(["config", "--format", "json"])
         .current_dir(dir)
         .output()
@@ -357,13 +381,11 @@ pub fn strip_list(renderizado: &[ServiceRender], block: &[String]) -> Vec<String
         .collect()
 }
 
-/// Roda `docker compose config --services` no diretório do projeto
-/// (compose acha o arquivo raiz sozinho — includes respeitados).
+/// Roda `docker compose config --services` no diretório do projeto (args
+/// base em `args_base` — includes respeitados).
 pub async fn services_do(dir: &Path, compose: &Path, projeto: &str) -> Result<Vec<String>, String> {
     let saida = tokio::process::Command::new("docker")
-        .args(["compose", "-p", projeto])
-        .arg("-f")
-        .arg(compose)
+        .args(args_base(dir, compose, projeto))
         .args(["config", "--services"])
         .current_dir(dir)
         .output()
@@ -767,9 +789,7 @@ pub async fn subir_projeto(app: std::sync::Arc<crate::AppState>, name: String, e
         ),
     );
     let mut up = tokio::process::Command::new("docker");
-    up.args(["compose", "-p", &projeto])
-        .arg("-f")
-        .arg(&compose_file)
+    up.args(args_base(&dir, &compose_file, &projeto))
         .arg("-f")
         .arg(&override_path)
         .args(["up", "-d", "--build"]);
@@ -1464,9 +1484,7 @@ fn tunel_classificar(
     let Ok(saida) = tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(async {
             tokio::process::Command::new("docker")
-                .args(["compose", "-p", projeto])
-                .arg("-f")
-                .arg(compose)
+                .args(args_base(dir, compose, projeto))
                 .args(["config", "--format", "json"])
                 .current_dir(dir)
                 .output()
@@ -1538,6 +1556,56 @@ fn coletar_guard(dir: &Path, profundidade: usize, out: &mut Vec<(String, String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O `.env` do projeto é o `--env-file` de TODO compose — a interpolação
+    /// não pode depender da pasta do primeiro `-f` (28/12: compose em docker/
+    /// → services sem `APP_KEY`).
+    #[test]
+    fn args_base_leva_o_env_do_projeto_quando_existe() {
+        let dir =
+            std::env::temp_dir().join(format!("flux-args-base-com-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".env"), "APP_KEY=abc\n").unwrap();
+        let compose = dir.join("docker").join("docker-compose.yml");
+
+        let args = args_base(&dir, &compose, "flux-djm-dev");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        let esperado = vec![
+            "compose".to_owned(),
+            "-p".to_owned(),
+            "flux-djm-dev".to_owned(),
+            "--env-file".to_owned(),
+            dir.join(".env").to_string_lossy().into_owned(),
+            "-f".to_owned(),
+            compose.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(args, esperado);
+    }
+
+    /// Sem `.env` no projeto nada é passado: `--env-file` de arquivo ausente
+    /// é erro do Compose, e o engine segue com a resolução padrão.
+    #[test]
+    fn args_base_sem_env_no_projeto_nao_passa_env_file() {
+        let dir =
+            std::env::temp_dir().join(format!("flux-args-base-sem-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let compose = dir.join("docker").join("docker-compose.yml");
+
+        let args = args_base(&dir, &compose, "flux-x-dev");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            args,
+            vec![
+                "compose".to_owned(),
+                "-p".to_owned(),
+                "flux-x-dev".to_owned(),
+                "-f".to_owned(),
+                compose.to_string_lossy().into_owned(),
+            ]
+        );
+    }
 
     #[test]
     fn override_cobre_todos_os_services_com_as_regras_da_06() {

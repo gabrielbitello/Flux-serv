@@ -2,6 +2,252 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
+## 30/12 — Rádio sob o Flux, ponta fluxd: `.env` como `--env-file`, túnel de websocket em qualquer path e a corrida sono × wake (`6d99415`, `e23d192`, `508421f`, `73f399a`, `6452f32`)
+
+Origem: ao subir o djm pelo Flux (28/12) o rádio não funcionava inteiro.
+Três buracos eram daqui, medidos na VM, e viraram a Fase 4 de um plano de 4
+fases aprovado pelo Gabriel (as fases 1–3 foram no repo do djm): `.env`
+lido vazio, websocket do Reverb com handshake 500 e containers parados
+depois de acordar. Branch `fix/env-file-websocket-wake`, aberta da master
+LOCAL (`a69a466` — leva os 3 commits ainda não publicados, escolha dele),
+1 commit por escopo, trio verde antes de cada.
+
+**1. `.env` do projeto como `--env-file` (`6d99415`).** O Compose resolve o
+`.env` padrão pela pasta do PRIMEIRO `-f`. Com o compose em `docker/`
+(layout herdado de template) toda `${...}` chegava vazia nos services:
+stream-rs sem `APP_KEY` (403 no `/radio/live`), pi sem chave. Uma função só
+de args base (`-p`, `--env-file`, `-f`) alimenta `render_config`,
+`services_do`, `up` e `tunel_classificar` — este último renderizava o mesmo
+`config` com interpolação diferente das outras três. A flag só entra quando
+`<projeto>/.env` existe (arquivo ausente é erro do Compose; sem ele o engine
+segue com a resolução padrão). 2 testes unitários.
+
+**2. Túnel de upgrade em qualquer path (`e23d192`).** O `OnUpgrade` só era
+retirado do pedido dentro do ramo do vite; qualquer outro websocket
+(Reverb/Livewire em `/app/*`) caía no `forward` comum, que remove
+`Connection`/`Upgrade` → handshake 500 e a página presa no polling (medido
+28/12: 101 direto no reverb, 101 pelo Caddy do container, 500 pelo
+roteador). `proxy::pede_upgrade` (pura, testada) decide túnel × forward
+para todo path; sem `OnUpgrade` nas extensions o forward comum segue — o
+router nunca devolve um 101 que não tunela.
+
+**3. Corrida sono × wake (`508421f`).** Pedido chegando NO MEIO do sweep do
+sono: o container sendo parado ainda consta `running`, o wake o pula e ele
+sai dali a segundos com o projeto já marcado acordado (28/12: scheduler,
+worker e pi ficaram parados, rádio mudo). E pior: o primeiro `start` que
+falhava abortava o laço com `?` e os containers seguintes nem eram
+tentados. Agora `DockerSource::wake` mantém a assinatura pública e um erro
+por container não aborta os demais; `wake_com_confirmacao` é a entrada
+ÚNICA do wake (página de espera, hold de API, painel): guarda os ids que
+estavam rodando na listagem e, `CONFIRMACAO_WAKE_SECS` (90) depois, religa
+só esses, e só se o app do projeto segue acordado. Container de tarefa que
+termina sozinho (migrate, seed) nunca é religado; projeto que voltou a
+dormir fica em paz. `create_dummy_container` passou a delegar a
+`create_dummy_service` (o teste precisa de um 2º container no projeto).
+
+**Verificação.** Trio verde antes de cada commit no workspace inteiro. O
+teste de engine novo (`wake_no_meio_do_sono_e_religado_pela_confirmacao`)
+rodou de verdade: túnel SSH até o socket do Docker da VM
+(`FLUX_DOCKER_URL=http://127.0.0.1:2375`) — 2/2 em `docker_integration`, e
+a suíte INTEIRA com engine passa (exit 0) depois do conserto abaixo.
+
+**Armadilhas (provadas, não presumidas).**
+- A primeira versão do teste falhava no engine real: o `sleep` do dummy
+  `alpine` é PID 1 e ignora SIGTERM, cada `docker stop` esperava os 10 s de
+  carência e a confirmação (3 s no teste) via o worker ainda "rodando".
+  Código certo, teste errado: paradas sem carência (`t=0`).
+- Teste gated sem engine "passa" vazio — só o engine real mostrou isso.
+- CI da master está vermelha desde pelo menos 25/11 nos dois jobs.
+
+**Fechado no portão (autorizado pelo Gabriel em 2026-12-30, commit
+separado `73f399a`).** `panel::tests::com_engine_a_fonte_e_docker` falhava
+COM engine também na master: procurava `docker (verdade)` no HTML da casca
+do dashboard, que desde `86d6620` não carrega dado. Agora lê o snapshot da
+`/api/dashboard` (sessão do painel + `x-forwarded-for`, como
+`dashboard_shell_e_snapshot_sem_sync`) e confere `"fonte"`. Mesma intenção,
+mesmo gate. Com isso o `test-engine` deixa de nascer vermelho por causa
+antiga; o job `test` já ficava verde com o `38dc83c` local.
+
+**Deploy (autorização pontual do Gabriel em 2026-12-30).** git archive da
+branch (`4cc6793`) → `~/flux-src` → build release (40 s com cache) → backup
+`/usr/local/bin/fluxd.bak-20261230-envfile-ws-wake` → swap → restart às
+20:07:18 UTC; binário `7ca39a09…`; boot sem erro no journal. Rollback =
+copiar o backup por cima do binário e reiniciar o serviço.
+
+**Validação ao vivo no djm, depois do deploy (20:07–20:19 UTC).**
+- Websocket: o registro de acesso do fluxd mostra
+  `GET /app/djismagicjamkey … 101` pelo roteador (4 entre 20:08 e 20:17 —
+  o navegador headless e dois aparelhos dele reatando sozinhos quando o
+  Reverb voltou); no navegador, pusher `connected` no canal `radio`, sem
+  handshake 500 e sem o aviso "Ligação instável".
+- Corrida sono × wake, à mão e pelo caminho real: container do app parado
+  às 20:13:59; pedido às 20:14:05 (página de espera, 200 em 127 ms; app
+  religado 20:14:06.9); reverb e scheduler parados dentro da janela
+  (20:14:07 / 20:14:17), imitando o sweep terminando; às 20:15:37 a
+  confirmação religou os dois e registrou `djm: confirmação pós-wake
+  religou 2 container(s) …`. O rádio não parou (stream, liquidsoap e
+  librespot intocados — havia um cast do Spotify ao vivo durante o
+  teste), nenhuma resposta ≥ 500 no projeto, zero aviso no journal.
+- `--env-file`: `flux_acordar` (lease + up) rodou o comando real
+  `docker compose -p flux-djm-dev --env-file /srv/flux/projects/djm/.env
+  -f …/docker-compose.yml -f …/compose/djm-dev.override.yml up -d --build`;
+  eventos `up aceito (202)` → 8 services → `subiu` em 3 s, nenhum
+  container recriado (mesmo `StartedAt` nos 8); `flux doctor` verde em
+  todos os itens.
+- **Ocorrência NATURAL da corrida, ainda em 30/12:** às 20:46:30 o djm
+  dormiu por ociosidade e o sweep parava os containers um a um; às
+  20:46:45 um pedido de verdade (aparelho do Gabriel) chegou NO MEIO do
+  sweep — o wake listou worker e scheduler como rodando e os pulou, o
+  sweep os terminou de parar às 20:46:55; às 20:48:17 a confirmação religou
+  os dois (`confirmação pós-wake religou 2 container(s)` + `1`). Sem o
+  conserto seria o incidente de 28/12 de novo, na sessão dele.
+
+**Publicação (ordem do Gabriel em 2026-12-30).** Branch publicada e PR #4
+aberto contra a master; CI verde nos dois jobs (`test` 2m46s, `test-engine`
+3m17s — a master estava vermelha desde ≥ 25/11). A aprovação formal não é
+possível pela conta do autor (o GitHub recusa "approve your own pull
+request"); o veredito da revisão delegada está em comentário no PR. O merge
+fica com ele.
+
+**Fechado no portão (autorizado pelo Gabriel em 2026-12-30, commit
+`6452f32`).** `flux_acordar` devolvia `acordou: false` com o projeto de pé
+(visto ao vivo no djm: `estado_final "awake"`, `acordou false`, e a dica
+mandando esperar build frio). Os dois transportes da tool — HTTP no fluxd e
+stdio no CLI — comparavam `dev_container_state` com `"running"`, rótulo do
+Docker que a API nunca emite: o rótulo dela é `"awake"` (rodando E com o
+health respondendo, `docker::estado_dev_rotulado`). Um predicado só no
+`flux-common` (`dev_de_pe`) alimenta os dois, e a dica nomeia o rótulo que
+espera.
+
+**Seguem abertos (relatados, não tocados).**
+- Motor do rádio do djm (liquidsoap) morreu às 20:23 UTC de 30/12 — exceção
+  no encode da saída HLS quando o cast do Spotify secou — e ficou no chão
+  com o projeto acordado: o fluxd força `restart: "no"` em dev (o sono
+  controla o ciclo) e só religa container caído na janela da confirmação
+  pós-wake. Proposta pendente: vigia de container caído em projeto acordado.
+- Dois pedidos no mesmo instante do wake agendam duas confirmações (o evento
+  sai em dobro; religar é idempotente) — ruído no registro, deduplicar se
+  incomodar.
+- Achados do lado do app (repo djm), fechados lá em 30/12 por ordem dele:
+  reinício fantasma da saída em silêncio e a corrida no "cache zumbi" de
+  `RadioState::syncOutput` (500 no `/radio/state`); `init: true` no
+  scheduler (php como PID 1 ignorava SIGTERM — 10 s de carência por parada).
+
+## 21/12 — `[db] extra_seeders`: o seed de dev puxa TODOS os seeders
+
+Pedido do Gabriel: o `vippers-d` vivia sem dados porque o `CmsLocalSeeder`
+(fixtures do CMS) não faz parte do `db:seed` padrão — cada `migrate:fresh`
+da VM recriava o dev com o mínimo. Ele queria "passar argumentos" pelo flux
+file para o migrate puxar tudo.
+
+**Desenho.** Em vez de argumento cru anexado ao `db:seed`, a chave é uma
+LISTA ordenada de seeders extras — `[db] extra_seeders` —, mesmo idioma do
+`[sync] extra_ignore` (só acrescenta). Motivo verificado na fonte do
+Laravel 12.x (`SeedCommand`, via `gh api`): `--class` é `VALUE_OPTIONAL` com
+default `Database\Seeders\DatabaseSeeder` e o valor dado SUBSTITUI o root
+seeder — um `--class=…CmsLocalSeeder` anexado ao seed padrão descartaria o
+seed base, o oposto de "tudo". E o vippers tem 10 seeders em
+`database/seeders/Local/`, então lista, não string.
+
+**Entregue.**
+- `flux-common/src/config.rs`: `DbSection::extra_seeders` — ordem declarada,
+  entrada em branco descartada, classe fora do FQCN (letras, dígitos, `_`,
+  `\`) é erro com a posição citada.
+- `fluxd/src/migrations.rs`: `passos_seed` (pura: `db:seed --force` e depois
+  um `--class='<classe>'` por extra) + `sembrar_dev` — fonte única do seed de
+  dev; rebuild e `fresh_dev_forcado` executam a MESMA lista. O evento ganhou
+  a marca `+N extra_seeders`, derivada da lista que rodou.
+- `fluxd/src/panel/acoes.rs`: ação Seed do painel roda a mesma sequência
+  (dev-only — prod já era barrado pela matriz prod ⊆ dev).
+- Docs: `flux.toml.example` (o teste do template cobre a chave nova),
+  `docs/configuration.md`, `docs/database.md` (a seção Seed foi reescrita;
+  path stale `src/db.rs` → `src/migrations.rs`), `docs/getting-started.md`,
+  linha R7 do `docs/status.md`.
+
+**Mudança de comportamento DECLARADA.** `flux db fresh --seed` (e o
+"Fresh + seed" do painel) deixou de ser um `migrate:fresh --force --seed`
+único: agora é `migrate:fresh --force` + seed como exec separado, igual ao
+rebuild — cada seeder com saída própria e exit checado diretamente.
+
+**Armadilhas (provadas, não presumidas).**
+1. `sh -c` come o `\` de classe sem aspas: com um `php` falso ecoando argv,
+   `--class=Database\Seeders\Local\CmsLocalSeeder` chegou como
+   `DatabaseSeedersLocalCmsLocalSeeder`; entre aspas simples chegou intacto.
+   Por isso a classe vai entre `'…'` e é validada antes de qualquer exec.
+2. Em string básica do TOML (`"…"`) a `\` é escape: `"Database\Seeders…"`
+   nem parseia. Usar string literal (`'…'`) ou `\\`.
+3. Chave nova exige binário novo DOS DOIS lados: o CLI também parseia o
+   flux.toml com `deny_unknown_fields` — declarar `extra_seeders` com o CLI
+   antigo quebra `flux` no projeto com "unknown field".
+
+**Verificação.** TRIO verde antes de cada commit: `cargo fmt --check`,
+`cargo clippy --workspace -- -D warnings` e `cargo test --workspace` (exit
+0; 545 testes, 3 novos + 1 estendido; build de teste sem nenhum warning
+depois das pendências abaixo). Commit `a7e3bc8` (master, sem push).
+
+**Entregue em produção (mesma sessão, autorizado pelo Gabriel no modal).**
+- Ordem que mordia, ao contrário: o `flux.toml` do vippers foi alterado
+  ANTES dos binários e, comprovado, todo `flux` na pasta do projeto falhava
+  com `unknown field extra_seeders` (`contexto.rs:63`). Watch, sync e o site
+  seguem normais nessas horas — o `flux watch` não lê o toml.
+- CLI: `cargo build --release -p flux-cli` → `target/release/flux.exe`, que
+  é o que o shim `~/bin/flux` executa. As cópias de `~/.flux/bin` (watch,
+  flux-vm, sentinela) NÃO foram tocadas — nenhuma delas precisa desta chave.
+- fluxd: `git archive HEAD | ssh … "tar xf - -C ~/flux-src"` (sha sem `\r`
+  bate com o HEAD), build 66 s no pin 1.92.0, backup
+  `fluxd.bak-20261221-extra-seeders`, install + restart. O script do deploy
+  faz ROLLBACK sozinho se o smoke falhar (3 s de `active` + painel 303, ou
+  repõe o backup e reinicia): o restart corta a rota do zcode-api, então a
+  sessão que deploya pode perder a própria conexão no pior caso. Smoke
+  verde em 3 s, journal sem erro.
+- Registro do toml novo: `POST /projects` direto (o que o `flux up` faz no
+  passo [2/5]); hash `20366625e2d8` conferido no estado do fluxd.
+- Fresh + seed: dump ANTES
+  (`db-backups/vippers_dev-pre-fresh-20261221-extra-seeders.sql`, 3,5 MB,
+  209 tabelas — o dev tinha 47 corridas, semeadas à mão por outra sessão),
+  depois `POST /projects/vipers/fresh` `{env: dev, seed: true}`: **197 s**,
+  200. Evento `RECONSTRUÍDO por comando (php artisan migrate:fresh --force;
+  seed=true +1 extra_seeders)`. Saída em dois blocos de seed: `migrate:fresh`
+  (drop 11 s; 527 migrations, contra 521 antes), `db:seed`
+  padrão com 27 seeders (1 em `Local/`), `--class=CmsLocalSeeder` com 13
+  seeders de `Local/` (RideDashboard, SchedulerAgenda, SchedulerDrivers…).
+  Depois: 47 corridas, 7 clientes, 7 usuários — idêntico ao antes, agora
+  reproduzido do zero pela pipeline. `/up` e `/cms/login` 200 em seguida.
+
+**Bug latente achado (NÃO corrigido — anterior a esta feature):** o CLI
+chama `POST /projects/{name}/fresh` e `POST /projects/{name}/schema` pelo
+`call` padrão, teto de **30 s** (`flux-cli/src/api.rs:24`, `:685`, `:936`). O
+fresh levou 197 s; um rebuild disparado dentro do `flux up` (migration
+mutada) cai no mesmo teto. Estourado, o CLI fecha a conexão com o pipeline
+no meio. Por isso o fresh desta sessão foi disparado por cliente próprio
+(script python descartável: mesmo endpoint e token, teto de 900 s), e não
+pelo `flux db fresh`. Correção natural: teto próprio para `fresh` e
+`schema`, como o `EXEC_TIMEOUT` do `exec` — pedido separado.
+
+**Pendências fechadas (autorização "pode fazer tudo").**
+- `flux.toml.example`: `seed_on_rebuild` default `true` (código e spec
+  concordam) e `rebuild_policy = auto` descrito certo (rebuild só com
+  migration APLICADA mutada; migration nova migra incremental).
+- `docs/getting-started.md`: banco dev novo não é rebuild — só migra. A
+  spec 05 (linhas 136, 147 e 200) diz o mesmo que o código; a doc é que
+  estava errada, e foi corrigida. O comportamento não mudou.
+- Skill do plugin: lista de `[db]` corrigida (saiu `image_guard`, que não
+  existe no struct; entraram `image`, `expose` e `extra_seeders`) +
+  changelog de 21/12.
+- Warnings do build de teste: `dot` e `badge_level` apagados de
+  `panel/formato.rs` (zero referências no workspace; órfãos desde o rework
+  do dashboard) junto com o import de `ContainerState`; ponto-e-vírgula
+  sobrando depois da fn aninhada em `panel/tests.rs`.
+
+**Seguem abertos (relatados).**
+- `flux db seed` no CLI é stub (o do painel é o real). A tabela de comandos
+  de `docs/database.md` ainda diz que `db status` é stub — é real.
+- Depois de um fresh a trilha de migrations do fluxd fica vazia por design:
+  o próximo `flux up` roda `migrate` (sem trabalho) e regrava os hashes.
+- No vippers, `Local\PressMentionSeeder` roda nos dois blocos (chamado pelo
+  `DatabaseSeeder` e pela cadeia do `CmsLocalSeeder`). Inofensivo enquanto
+  idempotente; é decisão do repo do vippers.
+
 ## 23/11 noite — Martelada do vippers: causa raiz provada + bug morto do vigia-causa consertado
 
 O Gabriel reportou que o engenho de auto-fix (16/11) "não arruma e não dá rate

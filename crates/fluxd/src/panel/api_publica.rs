@@ -762,17 +762,22 @@ async fn acordar(State(st): State<PanelState>, Path(name): Path<String>) -> Resp
             );
         }
     }
-    let Some(docker) = st.app.docker.clone() else {
+    if st.app.docker.is_none() {
         return erro_json(
             StatusCode::SERVICE_UNAVAILABLE,
             "fluxd sem Docker conectado — acordar só na VM",
         );
-    };
-    // DockerSource embrulha o cliente bollard + estado (mesma montagem do
-    // router nas páginas de espera).
-    match crate::docker::DockerSource::new(docker, &st.app.state)
-        .wake(&name, flux_common::protocol::Env::Dev)
-        .await
+    }
+    // O wake de todo o fluxd (mesma montagem do router nas páginas de
+    // espera): religa os parados e agenda a confirmação pós-wake.
+    let confirmacao = std::time::Duration::from_secs(crate::docker::CONFIRMACAO_WAKE_SECS);
+    match crate::docker::wake_com_confirmacao(
+        &st.app,
+        &name,
+        flux_common::protocol::Env::Dev,
+        confirmacao,
+    )
+    .await
     {
         Ok(acordou) => {
             events::event(

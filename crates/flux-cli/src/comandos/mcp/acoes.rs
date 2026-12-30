@@ -30,14 +30,16 @@ pub(crate) async fn acordar(args: &Value) -> Result<Value, String> {
         if let Ok(st) = cliente.status(&projeto).await
             && let Some(estado) = st.dev_container_state
         {
-            let running = estado == "running";
+            let de_pe = flux_common::mcp::dev_de_pe(&estado);
             estado_final = Some(estado);
-            if running {
+            if de_pe {
                 break;
             }
         }
     }
-    let acordou = estado_final.as_deref() == Some("running");
+    let acordou = estado_final
+        .as_deref()
+        .is_some_and(flux_common::mcp::dev_de_pe);
     Ok(json!({
         "aceito": aceito.started,
         "project": aceito.project,
@@ -48,7 +50,7 @@ pub(crate) async fn acordar(args: &Value) -> Result<Value, String> {
         "dica": if acordou {
             "dev acordado — flux_status detalha"
         } else {
-            "não chegou a `running` no teto — build frio demora minutos; siga com flux_status/flux_logs"
+            "não chegou a `awake` no teto — build frio demora minutos; siga com flux_status/flux_logs"
         }
     }))
 }

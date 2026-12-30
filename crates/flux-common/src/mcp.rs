@@ -326,6 +326,15 @@ pub fn arg_int(args: &Value, chave: &str, padrao: u64, min: u64, max: u64) -> u6
         .clamp(min, max)
 }
 
+/// `flux_acordar` só declara o dev de pé com o container `awake` (rodando E
+/// com o health respondendo) — o rótulo que a API emite e que o `flux up`
+/// espera. Os dois transportes da tool comparavam com "running", que a API
+/// nunca emite: devolvia `acordou: false` com o projeto de pé e mandava
+/// esperar build frio.
+pub fn dev_de_pe(estado: &str) -> bool {
+    estado == crate::protocol::ContainerState::Awake.as_str()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,5 +544,16 @@ mod tests {
         );
         assert_eq!(arg_str(&json!({ "projeto": "  " }), "projeto"), None);
         assert_eq!(arg_str(&json!({ "projeto": 7 }), "projeto"), None);
+    }
+
+    #[test]
+    fn dev_de_pe_exige_o_rotulo_awake() {
+        assert!(dev_de_pe("awake"));
+        // "running" é rótulo do Docker, não da API — era ele que a tool comparava
+        for rotulo in [
+            "running", "waking", "starting", "sleeping", "paused", "failed", "unknown", "",
+        ] {
+            assert!(!dev_de_pe(rotulo), "{rotulo} não é dev de pé");
+        }
     }
 }

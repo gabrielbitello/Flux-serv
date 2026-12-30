@@ -24,6 +24,7 @@ use flux_common::protocol::{ContainerState, Env};
 use futures_util::StreamExt;
 
 use crate::decision::HostSource;
+use crate::events;
 use crate::state::State;
 
 /// Containers alvo: `{name}-{env}` vira projeto de compose `flux-{name}-{env}`.
@@ -413,28 +414,44 @@ impl<'a> DockerSource<'a> {
     }
 
     /// `docker start` — o wake da página de espera (03) e do sleep manager (F4).
-    /// Devolve `true` quando o container estava parado e foi acordado. Banco
+    /// Devolve `true` quando havia container parado e algum foi acordado. Banco
     /// próprio (21/10) acorda ANTES — o app não nasce pra falhar na 1ª conexão.
     pub async fn wake(&self, name: &str, env: Env) -> Result<bool, String> {
+        self.wake_e_alvos(name, env)
+            .await
+            .map(|(acordou, _)| acordou)
+    }
+
+    /// O `wake` com os ALVOS da confirmação pós-wake (`wake_com_confirmacao`):
+    /// os ids que estavam RODANDO na listagem. Erro de UM container não aborta
+    /// os outros — antes o `?` no primeiro erro deixava o resto parado; o erro
+    /// só sobe quando nada acordou. Container sem id não tem o que religar.
+    async fn wake_e_alvos(&self, name: &str, env: Env) -> Result<(bool, Vec<String>), String> {
         self.acordar_banco(name).await;
         let project = self.compose_project_cor(name, env);
         let mut acordou_algum = false;
+        let mut rodando = Vec::new();
+        let mut erros = Vec::new();
         for c in containers_do_projeto(&self.docker, &project).await? {
-            let parado = c
-                .state
-                .as_ref()
-                .is_some_and(|st| !matches!(st, ContainerSummaryStateEnum::RUNNING));
-            if !parado {
+            let Some(id) = c.id.clone() else {
+                continue;
+            };
+            if matches!(c.state.as_ref(), Some(ContainerSummaryStateEnum::RUNNING)) {
+                rodando.push(id);
                 continue;
             }
-            let id = c.id.clone().unwrap_or_default();
-            self.docker
-                .start_container(&id, None)
-                .await
-                .map_err(|e| e.to_string())?;
-            acordou_algum = true;
+            match self.docker.start_container(&id, None).await {
+                Ok(()) => acordou_algum = true,
+                Err(e) => {
+                    tracing::warn!("wake {project}: start de {id} falhou: {e}");
+                    erros.push(e.to_string());
+                }
+            }
         }
-        Ok(acordou_algum)
+        if !acordou_algum && let Some(erro) = erros.first() {
+            return Err(erro.clone());
+        }
+        Ok((acordou_algum, rodando))
     }
 
     /// `docker pause` — hibernação de prod (< 1 s, invisível, 11).
@@ -479,6 +496,90 @@ impl<'a> DockerSource<'a> {
         }
         Ok(())
     }
+}
+
+/// Corrida sono × wake (28/12): um pedido que chega NO MEIO do sweep do sono
+/// lista containers ainda `running` que estão sendo parados — o wake os pula
+/// e eles saem dali a segundos, com o projeto já marcado acordado (scheduler,
+/// worker e pi ficaram parados e o rádio mudo). O atraso da confirmação tem
+/// de cobrir o pior caso do sweep: `docker stop` em sequência, 10 s de
+/// carência cada.
+pub const CONFIRMACAO_WAKE_SECS: u64 = 90;
+
+/// O wake de TODO o fluxd (router na página de espera e no hold de API,
+/// painel de acordar): `DockerSource::wake` + a confirmação agendada. Só
+/// agenda quando o wake religou algo E deixou container rodando na listagem —
+/// são os alvos da confirmação. `confirmacao` é o atraso: os chamadores
+/// passam `CONFIRMACAO_WAKE_SECS` (o teste de engine encurta).
+pub async fn wake_com_confirmacao(
+    app: &std::sync::Arc<crate::AppState>,
+    name: &str,
+    env: Env,
+    confirmacao: std::time::Duration,
+) -> Result<bool, String> {
+    let Some(docker) = app.docker.clone() else {
+        return Ok(false);
+    };
+    let src = DockerSource::new(docker, &app.state);
+    let (acordou, alvos) = src.wake_e_alvos(name, env).await?;
+    if acordou && !alvos.is_empty() {
+        let st = std::sync::Arc::clone(app);
+        let project = src.compose_project_cor(name, env);
+        let nome = name.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep(confirmacao).await;
+            let Some(docker) = st.docker.clone() else {
+                return;
+            };
+            let religados = confirmar_wake(&docker, &project, alvos).await;
+            if religados > 0 {
+                events::event(
+                    &st.state,
+                    "warn",
+                    "wake",
+                    &format!(
+                        "{nome}: confirmação pós-wake religou {religados} container(s) que a \
+                         corrida com o sono deixou parado(s)"
+                    ),
+                );
+            }
+        });
+    }
+    Ok(acordou)
+}
+
+/// A confirmação: com o app do projeto SEGUE acordado, religa os alvos que
+/// hoje não estão rodando. Só os que estavam rodando na listagem do wake —
+/// container de tarefa que termina sozinho (migrate, seed) não é religado.
+/// Com o app parado (o projeto dormeu de novo, ou está pausado em prod) não
+/// faz nada: dormir é decisão do sleep manager. Devolve quantos religou.
+async fn confirmar_wake(docker: &Docker, project: &str, alvos: Vec<String>) -> usize {
+    let acordado = find_app_container(docker, project)
+        .await
+        .is_some_and(|c| map_state(&c) == ContainerState::Awake);
+    if !acordado {
+        tracing::debug!(
+            "confirmação pós-wake de {project}: app não está acordado — nada a religar"
+        );
+        return 0;
+    }
+    let mut religados = 0;
+    for id in alvos {
+        let rodando = docker
+            .inspect_container(&id, None)
+            .await
+            .ok()
+            .and_then(|c| c.state)
+            .is_some_and(|st| st.running.unwrap_or(false));
+        if rodando {
+            continue;
+        }
+        match docker.start_container(&id, None).await {
+            Ok(()) => religados += 1,
+            Err(e) => tracing::warn!("confirmação pós-wake {project}: start de {id} falhou: {e}"),
+        }
+    }
+    religados
 }
 
 impl HostSource for DockerSource<'_> {
@@ -532,13 +633,24 @@ impl DockerSource<'_> {
     }
 }
 
-/// Helper de teste/dev: sobe um container dummy com as labels da convenção.
-/// Puxa `alpine` (≈ 3 MB) se não existe e dorme — o alvo do proxy é o IP na
-/// rede default.
+/// Helper de teste/dev: sobe um container dummy com as labels da convenção
+/// (service `app`). Puxa `alpine` (≈ 3 MB) se não existe e dorme — o alvo do
+/// proxy é o IP na rede default.
 pub async fn create_dummy_container(
     docker: &Docker,
     name: &str,
     env: Env,
+) -> Result<String, bollard::errors::Error> {
+    create_dummy_service(docker, name, env, "app").await
+}
+
+/// O dummy em QUALQUER service da convenção — a corrida sono × wake precisa
+/// de um segundo container no projeto além do `app`.
+pub async fn create_dummy_service(
+    docker: &Docker,
+    name: &str,
+    env: Env,
+    service: &str,
 ) -> Result<String, bollard::errors::Error> {
     let project = compose_project(name, env);
     use bollard::query_parameters::CreateImageOptions;
@@ -559,12 +671,12 @@ pub async fn create_dummy_container(
         cmd: Some(vec!["sleep".to_owned(), "3600".to_owned()]),
         labels: Some(HashMap::from([
             ("com.docker.compose.project".to_owned(), project),
-            ("com.docker.compose.service".to_owned(), "app".to_owned()),
+            ("com.docker.compose.service".to_owned(), service.to_owned()),
         ])),
         ..Default::default()
     };
     let options = CreateContainerOptionsBuilder::default()
-        .name(format!("flux-{name}-{env}-app-1").as_str())
+        .name(format!("flux-{name}-{env}-{service}-1").as_str())
         .build();
     docker
         .create_container(Some(options), config)

@@ -1,8 +1,6 @@
 //! Formato do painel (L6.3): escape, datas, badges e rótulos — funções
 //! puras de transformação, testadas uma a uma.
 
-use flux_common::protocol::ContainerState;
-
 // ---------------------------------------------------------------- formato
 
 /// Escape HTML para TODA interpolação de dado (nome de projeto, mensagem de
@@ -123,30 +121,6 @@ pub(super) fn quando(now: i64, v: Option<i64>) -> String {
         )
     };
     format!("<span title=\"{} UTC\">{rel}</span>", fmt_utc(v))
-}
-
-/// Estado → (classe do dot, rótulo pt-BR). Cores espelham a matriz da 03.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn dot(estado: ContainerState) -> (&'static str, &'static str) {
-    match estado {
-        ContainerState::Awake => ("ok", "acordado"),
-        ContainerState::Paused => ("info", "pausado"),
-        ContainerState::Sleeping => ("warn", "dormindo"),
-        ContainerState::Starting => ("accent", "subindo"),
-        ContainerState::Failed => ("err", "falhou"),
-        ContainerState::Unknown => ("idle", "desconhecido"),
-    }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn badge_level(level: &str) -> String {
-    let classe = match level {
-        "info" => "muted",
-        "warn" => "warn-t",
-        "error" | "err" => "err-t",
-        _ => "muted",
-    };
-    format!("<span class=\"{classe}\">{}</span>", esc(level))
 }
 
 /// Estado da sessão de sync → (classe do badge, rótulo). Regra sobre o texto

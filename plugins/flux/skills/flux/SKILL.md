@@ -62,7 +62,7 @@ Stubs que recusam com a fase alvo (exit 2, nada silencioso): `flux db migrate|se
 
 ## flux.toml
 
-Raiz do projeto, versionado, NUNCA com segredo. Wizard: `flux up -m` (recusa sobrescrever); pela IA: comando `/flux:init` deste plugin. Chave desconhecida = parse error (validação estrita). Chaves: `name`, `framework` (laravel|node|rust|static|custom), `[domains]`, `[db]` (`rebuild_policy`, `seed_on_rebuild`, `migrate_cmd`, `image_guard`, `silence_window_secs`, `own`, `grupo`, `ttl_days`), `[build]` (`command`, `service`, `silence_window_secs`), `[sleep]` (`idle_minutes` 15, `prod_mode` pause, `prod_idle_minutes` 30, `cpu_percent_teto`), `[sync] extra_ignore`, `[temporary]` (`enabled`, `ttl_hours` 6 — apaga TUDO na VM sem interação; repo Windows intacto), `[dev]` (`live`, `overlays`), `[resources]`, `[health] path`, `[provision]`, `[shield]`, `[limits]`, `[branding]`. Template completo: `flux.toml.example` no repo do Flux.
+Raiz do projeto, versionado, NUNCA com segredo. Wizard: `flux up -m` (recusa sobrescrever); pela IA: comando `/flux:init` deste plugin. Chave desconhecida = parse error (validação estrita). Chaves: `name`, `framework` (laravel|node|rust|static|custom), `[domains]`, `[db]` (`rebuild_policy`, `seed_on_rebuild`, `extra_seeders` (lista de seeders extras do dev, depois do `db:seed`, nunca em prod; classe em string literal `'…'`), `migrate_cmd`, `silence_window_secs`, `own`, `grupo`, `ttl_days`, `image`, `expose`), `[build]` (`command`, `service`, `silence_window_secs`), `[sleep]` (`idle_minutes` 15, `prod_mode` pause, `prod_idle_minutes` 30, `cpu_percent_teto`), `[sync] extra_ignore`, `[temporary]` (`enabled`, `ttl_hours` 6 — apaga TUDO na VM sem interação; repo Windows intacto), `[dev]` (`live`, `overlays`), `[resources]`, `[health] path`, `[provision]`, `[shield]`, `[limits]`, `[branding]`. Template completo: `flux.toml.example` no repo do Flux.
 
 ## Sync (mutagen)
 
@@ -104,6 +104,7 @@ Fábrica WSL antiga (`*.dev`, porteiro, devfactory) foi DESINSTALADA em 14/10/20
 
 | Data | Mudança |
 |---|---|
+| 2026-12-21 | `[db] extra_seeders`: seeders extras do dev, rodados depois do `db:seed` padrão (rebuild, `flux db fresh --seed`, Seed do painel; nunca em prod). Chave nova no flux.toml SÓ depois de atualizar o CLI E o fluxd — binário antigo rejeita (unknown field). Lista de `[db]` corrigida: fora `image_guard` (não existe), dentro `image` e `expose`. |
 | 2026-11-23 | `flux vm start` se cura de `aborted-saved` (estado salvo que não restaura → descarta e liga fria) e arma a sentinela de desligamento (VM desligada limpa antes do Windows; exige a policy `AllowBlockingAppsAtShutdown=1`); `flux vm stop` espera os 120 s reais; `flux vm status` mostra sentinela e policy. |
 | 2026-11-10 | `flux vm status/start/stop [--forcar]` reais (stub só checkpoint/upgrade); autostart da VM no logon (task `FluxVMAutostart` → `flux vm start`, idempotente); aviso NEM/VBS + playbook de VM wedged no debug. |
 | 2026-10-22 | Migrou pro plugin `flux` (skill + /flux:init + docker guard). Seção MCP nova; comando `docker` agora é barrado por hook. |

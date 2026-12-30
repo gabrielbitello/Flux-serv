@@ -30,11 +30,23 @@
 # Database (05). Prod is NEVER rebuilt — there is no flag for that, by design.
 # ---------------------------------------------------------------------------
 #[db]
-# When to rebuild the dev database on schema change: auto | always | never.
-# Default: auto (rebuild only when a migration is new or mutated).
+# When to rebuild the dev database: auto | always | never.
+# Default: auto (rebuild only when an APPLIED migration was mutated; new
+# migrations are applied incrementally, without seed).
 #rebuild_policy = "auto"
-# Run seeders after a dev rebuild. Default: false.
+# Run seeders after a dev rebuild. Default: true.
 #seed_on_rebuild = false
+# EXTRA dev seeders, run in this order AFTER the default `db:seed`, each one
+# as its own `db:seed --force --class=<entry>` — for projects that keep
+# fixture seeders outside DatabaseSeeder (e.g. vippers'
+# `Database\Seeders\Local\CmsLocalSeeder`). `--class` REPLACES the root
+# seeder in artisan, so this key only ADDS to the base seed. Runs wherever
+# the dev seed runs (rebuild, `flux db fresh --seed`, panel Seed) and never
+# in prod. Write class names as LITERAL strings ('…'): in a basic string
+# ("…") the `\` of the namespace is a TOML escape. Full names only —
+# letters, digits, `_` and `\`; anything else is an error naming the entry.
+# Default: none.
+#extra_seeders = ['Database\Seeders\Local\CmsLocalSeeder']
 # node/rust: schema command run INSIDE the dev container. Empty/absent = no
 # automatic pipeline (fluxd warns, never stays silent).
 #migrate_cmd = "php artisan migrate --force"

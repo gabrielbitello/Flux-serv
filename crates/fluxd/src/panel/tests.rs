@@ -847,7 +847,9 @@ async fn hash_ausente_da_503_com_instrucao() {
 
 /// GATED: exige engine de Docker (`FLUX_DOCKER_URL`, convenção do repo —
 /// NUNCA definida aqui). Com engine, a fonte declarada tem que virar
-/// "docker (verdade)" em vez do sweep.
+/// "docker (verdade)" em vez do sweep. Lida no SNAPSHOT (`/api/dashboard`):
+/// desde o rework de 03/11 (`86d6620`) a casca `/` não carrega dado — o
+/// teste antigo procurava o texto no HTML e falhava em todo engine.
 #[tokio::test(flavor = "multi_thread")]
 async fn com_engine_a_fonte_e_docker() {
     if std::env::var("FLUX_DOCKER_URL").is_err() {
@@ -859,12 +861,26 @@ async fn com_engine_a_fonte_e_docker() {
         return;
     };
     let st = crate::state::State::in_memory().unwrap();
-    st.register_project("sem-container", "x", "h").unwrap();
+    st.register_project("sem-container", "", "h").unwrap();
     let app = Arc::new(AppState::new(st, &GlobalConfig::default(), Some(d)));
-    let (_, _, body) = get(&app, "/").await;
+    let (router, _dir) = painel_com_auth(&app).await;
+    let cookie = cookie_de_sessao(&app, &router).await;
+    let (status, snap) = pedir_api(
+        &app,
+        router,
+        "/api/dashboard",
+        Some(&cookie),
+        &[("x-forwarded-for", "192.168.140.50".into())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{snap}");
     assert!(
-        body.contains("docker (verdade)"),
-        "com engine, a fonte é o Docker: {body}"
+        snap.contains("\"nome\":\"sem-container\""),
+        "projeto no snapshot: {snap}"
+    );
+    assert!(
+        snap.contains("\"fonte\":\"docker (verdade)\""),
+        "com engine, a fonte é o Docker: {snap}"
     );
 }
 
@@ -1987,7 +2003,7 @@ async fn manter_conectado_estende_o_cookie() {
             .and_then(|p| p.trim().strip_prefix("Max-Age="))
             .and_then(|n| n.parse::<u64>().ok())
             .unwrap_or(0)
-    };
+    }
     assert_eq!(
         max_age(&app, format!("password={SENHA_DE_TESTE}&manter=1")).await,
         30 * 24 * 60 * 60,

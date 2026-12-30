@@ -138,7 +138,29 @@ Seed exists only on **dev rebuild**: `migrate:fresh` + `db:seed --force` as a
 separate exec so the seeder's output is visible in the event trail.
 Precedence: CLI flag (`--seed` / `--no-seed`) > `[db] seed_on_rebuild` >
 default (`true`). **Prod never seeds** — a `Some(true)` from the CLI never
-even reaches the prod code path (`crates/fluxd/src/db.rs`).
+even reaches the prod code path (`crates/fluxd/src/migrations.rs`).
+
+**Extra seeders** (`[db] extra_seeders`, 2026-12-21). Projects that keep
+fixture seeders outside `DatabaseSeeder` list them in `flux.toml`; they run
+AFTER the default `db:seed`, in the declared order, one exec per class:
+
+```toml
+[db]
+extra_seeders = ['Database\Seeders\Local\CmsLocalSeeder']
+```
+
+It is a sequence and not an argument on the default seed because artisan's
+`--class` REPLACES the root seeder (`Database\Seeders\DatabaseSeeder`) — a
+single `db:seed --class=…` would drop the base seed. The same steps
+(`migrations::passos_seed`, the single source) feed every place the dev seed
+runs: the rebuild, `flux db fresh --seed` and the panel's Seed action. Since
+2026-12-21 `flux db fresh --seed` runs them as separate execs, exactly like
+the rebuild (it used to be a single `migrate:fresh --force --seed`). A
+failing step aborts the following ones with the step and its output in the
+error; the event reports `+N extra_seeders`. Classes are validated before
+any exec (letters, digits, `_`, `\`): the value goes inside single quotes in
+a `sh -c`, which is what keeps the `\` of the namespace intact — unquoted,
+`sh` eats it and artisan receives `DatabaseSeedersLocalCmsLocalSeeder`.
 
 ## Fresh and restore
 
