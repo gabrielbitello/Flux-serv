@@ -210,12 +210,14 @@ impl<'a> SleepManager<'a> {
         let (idle_limit, acao) = match env {
             Env::Dev => {
                 if !limits.dev_enabled {
-                    return None;
+                    return self.segue_acordado(name, env).await;
                 }
                 (limits.dev_idle_secs, "stop")
             }
             Env::Prod => match limits.prod_mode {
-                flux_common::config::ProdSleepMode::Off => return None,
+                flux_common::config::ProdSleepMode::Off => {
+                    return self.segue_acordado(name, env).await;
+                }
                 flux_common::config::ProdSleepMode::Pause => (limits.prod_idle_secs, "pause"),
                 flux_common::config::ProdSleepMode::Stop => (limits.prod_idle_secs, "stop"),
             },
@@ -227,6 +229,8 @@ impl<'a> SleepManager<'a> {
                 let cpu = self.container_cpu_ativa(name, env).await;
                 if cpu > limits.cpu_percent_teto {
                     let _ = self.st.touch_interaction(name, env);
+                    self.segue_acordado(name, env).await;
+
                     return Some(format!("{name}/{env}: CPU {cpu:.1}% > teto — timer zerado"));
                 }
                 let resultado = match acao {
@@ -266,9 +270,21 @@ impl<'a> SleepManager<'a> {
                     }
                 }
             }
-            SleepDecision::Held => None,
-            SleepDecision::KeepAwake { .. } => None,
+            SleepDecision::Held | SleepDecision::KeepAwake { .. } => {
+                self.segue_acordado(name, env).await
+            }
         }
+    }
+
+    /// O projeto SEGUE acordado neste tick: é aqui — e só aqui, DEPOIS da
+    /// decisão de sono — que o vigia de container caído (`vigia::caido`)
+    /// olha os services dele. No mesmo laxo, sequencial: o que o sono acabou
+    /// de parar nunca é religado por ele (a decisão de dormir sai pelo ramo
+    /// `Sleep` acima, sem passar por cá).
+    async fn segue_acordado(&self, name: &str, env: Env) -> Option<String> {
+        crate::vigia::caido::ciclo(&self.docker, self.st, name, env).await;
+
+        None
     }
 
     async fn container_cpu_ativa(&self, name: &str, env: Env) -> f64 {

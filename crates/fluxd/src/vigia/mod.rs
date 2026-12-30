@@ -26,6 +26,11 @@
 //! O vigia olha TODO MUNDO, inclusive IP confiável do gate — decisão do
 //! Gabriel: "os piores problemas vieram do dev". Anti-spam: UMA anomalia por
 //! métrica+IP a cada [`COOLDOWN_SECS`] s (tabela `vigia_alerta`, schema v6).
+//!
+//! O irmão [`caido`] (30/12) é de outra família: AGENTE. Um service que cai
+//! com o projeto acordado é religado — regra estreita e com teto, porque
+//! religar sem saber o motivo esconde a causa. Ele não roda aqui no sampler:
+//! roda no sweep do sono, depois da decisão de sono de cada projeto.
 
 use std::collections::HashMap;
 
@@ -34,6 +39,7 @@ use rusqlite::OptionalExtension;
 use crate::events;
 use crate::state::State;
 
+pub mod caido;
 pub mod causa;
 pub use causa::auto_fix;
 
