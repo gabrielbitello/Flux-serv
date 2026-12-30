@@ -448,6 +448,17 @@ async fn handle(State((app, panel)): State<(Arc<AppState>, Router)>, req: Reques
                     }
                 }
             }
+            // Upgrade de QUALQUER path (28/12: o websocket do Reverb só tinha
+            // túnel no ramo do vite; o resto caía no `forward`, que remove
+            // Connection/Upgrade → handshake 500 e a página presa no polling).
+            // Sem OnUpgrade nas extensions (conexão sem upgrade) segue o
+            // forward comum — o router nunca devolve um 101 que não tunela.
+            if upgrade.is_none() && proxy::pede_upgrade(&parts.headers) {
+                upgrade = parts.extensions.remove::<hyper::upgrade::OnUpgrade>();
+                if upgrade.is_some() {
+                    tracing::debug!(host = %host_raw, path, "ws → {target}");
+                }
+            }
             let encaminhado = if upgrade.is_some() {
                 proxy::forward_ws(&app.http, parts, body, &target, upgrade).await
             } else {

@@ -58,6 +58,24 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
+/// Pedido de UPGRADE (RFC 9110): header `Upgrade` presente, ou `Connection`
+/// listando `upgrade`. É a REGRA que decide TÚNEL (`forward_ws`) × forward
+/// comum — websocket do Reverb, HMR do vite, qualquer túnel HTTP. Puro.
+pub(crate) fn pede_upgrade(headers: &HeaderMap) -> bool {
+    let upgrade = headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| !v.trim().is_empty());
+    let connection = headers
+        .get(header::CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|c| {
+            c.split(',')
+                .any(|t| t.trim().eq_ignore_ascii_case("upgrade"))
+        });
+    upgrade || connection
+}
+
 /// Elegibilidade da injeção (04) direto dos headers da resposta. Header
 /// mentiroso (content-length não numérico) = não elegível — passa intacto.
 fn resposta_elegivel(status: StatusCode, headers: &HeaderMap) -> bool {
@@ -274,6 +292,39 @@ pub async fn forward_ws(
 
 #[cfg(test)]
 mod tests {
+    /// Um pedido de upgrade é TÚNEL em qualquer path (28/12: o websocket do
+    /// Reverb saía pelo forward comum, que remove Connection/Upgrade →
+    /// handshake 500 e a página presa no polling). Puro: `Upgrade` presente
+    /// ou `Connection` listando `upgrade`, em qualquer caixa.
+    #[test]
+    fn pede_upgrade_reconhece_websocket_e_ignora_pedido_comum() {
+        let websocket = Request::builder()
+            .header(header::CONNECTION, "keep-alive, Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .body(())
+            .unwrap();
+        assert!(pede_upgrade(websocket.headers()));
+
+        let so_connection = Request::builder()
+            .header(header::CONNECTION, "upgrade")
+            .body(())
+            .unwrap();
+        assert!(pede_upgrade(so_connection.headers()));
+
+        let comum = Request::builder()
+            .header(header::CONNECTION, "keep-alive")
+            .header(header::ACCEPT, "text/html")
+            .body(())
+            .unwrap();
+        assert!(!pede_upgrade(comum.headers()));
+
+        let upgrade_vazio = Request::builder()
+            .header(header::UPGRADE, "  ")
+            .body(())
+            .unwrap();
+        assert!(!pede_upgrade(upgrade_vazio.headers()));
+    }
+
     /// L5.5: a montagem única preserva path/query, reescreve HOST e stripa
     /// hop-by-hop do pedido SOMENTE quando pedida (ws mantém Connection).
     #[test]
