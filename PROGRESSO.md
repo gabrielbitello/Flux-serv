@@ -68,13 +68,45 @@ do dashboard, que desde `86d6620` não carrega dado. Agora lê o snapshot da
 mesmo gate. Com isso o `test-engine` deixa de nascer vermelho por causa
 antiga; o job `test` já ficava verde com o `38dc83c` local.
 
+**Deploy (autorização pontual do Gabriel em 2026-12-30).** git archive da
+branch (`4cc6793`) → `~/flux-src` → build release (40 s com cache) → backup
+`/usr/local/bin/fluxd.bak-20261230-envfile-ws-wake` → swap → restart às
+20:07:18 UTC; binário `7ca39a09…`; boot sem erro no journal. Rollback =
+copiar o backup por cima do binário e reiniciar o serviço.
+
+**Validação ao vivo no djm, depois do deploy (20:07–20:19 UTC).**
+- Websocket: o registro de acesso do fluxd mostra
+  `GET /app/djismagicjamkey … 101` pelo roteador (4 entre 20:08 e 20:17 —
+  o navegador headless e dois aparelhos dele reatando sozinhos quando o
+  Reverb voltou); no navegador, pusher `connected` no canal `radio`, sem
+  handshake 500 e sem o aviso "Ligação instável".
+- Corrida sono × wake, à mão e pelo caminho real: container do app parado
+  às 20:13:59; pedido às 20:14:05 (página de espera, 200 em 127 ms; app
+  religado 20:14:06.9); reverb e scheduler parados dentro da janela
+  (20:14:07 / 20:14:17), imitando o sweep terminando; às 20:15:37 a
+  confirmação religou os dois e registrou `djm: confirmação pós-wake
+  religou 2 container(s) …`. O rádio não parou (stream, liquidsoap e
+  librespot intocados — havia um cast do Spotify ao vivo durante o
+  teste), nenhuma resposta ≥ 500 no projeto, zero aviso no journal.
+- `--env-file`: `flux_acordar` (lease + up) rodou o comando real
+  `docker compose -p flux-djm-dev --env-file /srv/flux/projects/djm/.env
+  -f …/docker-compose.yml -f …/compose/djm-dev.override.yml up -d --build`;
+  eventos `up aceito (202)` → 8 services → `subiu` em 3 s, nenhum
+  container recriado (mesmo `StartedAt` nos 8); `flux doctor` verde em
+  todos os itens.
+
 **Seguem abertos (relatados, não tocados).**
-- Branch não publicada e fluxd NÃO relincado na VM: push e deploy são do
-  Gabriel. Deploy = git archive → `~/flux-src` → build release → backup →
-  swap → restart.
+- Branch NÃO publicada: push é ordem explícita do Gabriel (leva os 3
+  commits locais dele).
+- `flux_acordar` (tool MCP) devolve `acordou: false` com o projeto
+  acordado: compara `dev_container_state` com `"running"`, mas o estado é
+  `"awake"` — e a dica manda esperar build frio
+  (`crates/fluxd/src/mcp.rs:242`).
 - Achados do lado do app (repo djm), fora deste plano: reinício fantasma da
   saída do rádio em silêncio e corrida no "cache zumbi" de
-  `RadioState::syncOutput`.
+  `RadioState::syncOutput`; o container do scheduler ignora SIGTERM (php
+  como PID 1, sem `init: true`) e cada parada dele custa os 10 s de
+  carência.
 
 ## 21/12 — `[db] extra_seeders`: o seed de dev puxa TODOS os seeders
 
