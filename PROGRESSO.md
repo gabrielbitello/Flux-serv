@@ -2,6 +2,78 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
+## 30/12 — Rádio sob o Flux, ponta fluxd: `.env` como `--env-file`, túnel de websocket em qualquer path e a corrida sono × wake (`6d99415`, `e23d192`, `508421f`)
+
+Origem: ao subir o djm pelo Flux (28/12) o rádio não funcionava inteiro.
+Três buracos eram daqui, medidos na VM, e viraram a Fase 4 de um plano de 4
+fases aprovado pelo Gabriel (as fases 1–3 foram no repo do djm): `.env`
+lido vazio, websocket do Reverb com handshake 500 e containers parados
+depois de acordar. Branch `fix/env-file-websocket-wake`, aberta da master
+LOCAL (`a69a466` — leva os 3 commits ainda não publicados, escolha dele),
+1 commit por escopo, trio verde antes de cada.
+
+**1. `.env` do projeto como `--env-file` (`6d99415`).** O Compose resolve o
+`.env` padrão pela pasta do PRIMEIRO `-f`. Com o compose em `docker/`
+(layout herdado de template) toda `${...}` chegava vazia nos services:
+stream-rs sem `APP_KEY` (403 no `/radio/live`), pi sem chave. Uma função só
+de args base (`-p`, `--env-file`, `-f`) alimenta `render_config`,
+`services_do`, `up` e `tunel_classificar` — este último renderizava o mesmo
+`config` com interpolação diferente das outras três. A flag só entra quando
+`<projeto>/.env` existe (arquivo ausente é erro do Compose; sem ele o engine
+segue com a resolução padrão). 2 testes unitários.
+
+**2. Túnel de upgrade em qualquer path (`e23d192`).** O `OnUpgrade` só era
+retirado do pedido dentro do ramo do vite; qualquer outro websocket
+(Reverb/Livewire em `/app/*`) caía no `forward` comum, que remove
+`Connection`/`Upgrade` → handshake 500 e a página presa no polling (medido
+28/12: 101 direto no reverb, 101 pelo Caddy do container, 500 pelo
+roteador). `proxy::pede_upgrade` (pura, testada) decide túnel × forward
+para todo path; sem `OnUpgrade` nas extensions o forward comum segue — o
+router nunca devolve um 101 que não tunela.
+
+**3. Corrida sono × wake (`508421f`).** Pedido chegando NO MEIO do sweep do
+sono: o container sendo parado ainda consta `running`, o wake o pula e ele
+sai dali a segundos com o projeto já marcado acordado (28/12: scheduler,
+worker e pi ficaram parados, rádio mudo). E pior: o primeiro `start` que
+falhava abortava o laço com `?` e os containers seguintes nem eram
+tentados. Agora `DockerSource::wake` mantém a assinatura pública e um erro
+por container não aborta os demais; `wake_com_confirmacao` é a entrada
+ÚNICA do wake (página de espera, hold de API, painel): guarda os ids que
+estavam rodando na listagem e, `CONFIRMACAO_WAKE_SECS` (90) depois, religa
+só esses, e só se o app do projeto segue acordado. Container de tarefa que
+termina sozinho (migrate, seed) nunca é religado; projeto que voltou a
+dormir fica em paz. `create_dummy_container` passou a delegar a
+`create_dummy_service` (o teste precisa de um 2º container no projeto).
+
+**Verificação.** Trio verde antes de cada commit no workspace inteiro. O
+teste de engine novo (`wake_no_meio_do_sono_e_religado_pela_confirmacao`)
+rodou de verdade: túnel SSH até o socket do Docker da VM
+(`FLUX_DOCKER_URL=http://127.0.0.1:2375`) — 2/2 em `docker_integration`, e
+a suíte inteira com engine passa menos 1 teste anterior (abaixo).
+
+**Armadilhas (provadas, não presumidas).**
+- A primeira versão do teste falhava no engine real: o `sleep` do dummy
+  `alpine` é PID 1 e ignora SIGTERM, cada `docker stop` esperava os 10 s de
+  carência e a confirmação (3 s no teste) via o worker ainda "rodando".
+  Código certo, teste errado: paradas sem carência (`t=0`).
+- Teste gated sem engine "passa" vazio — só o engine real mostrou isso.
+- CI da master está vermelha desde pelo menos 25/11 nos dois jobs.
+
+**Seguem abertos (relatados, não tocados).**
+- `panel::tests::com_engine_a_fonte_e_docker` falha COM engine também na
+  master: procura `docker (verdade)` no HTML da casca do dashboard, que
+  desde `86d6620` não carrega dado (o texto sai por `leitura.rs` na
+  `/api/dashboard`). Vai deixar o `test-engine` do PR vermelho até o teste
+  ser apontado para a API.
+- O job `test` da master falhava por código morto no painel — é o que o
+  `38dc83c` local conserta.
+- Branch não publicada e fluxd NÃO relincado na VM: push e deploy são do
+  Gabriel. Deploy = git archive → `~/flux-src` → build release → backup →
+  swap → restart.
+- Achados do lado do app (repo djm), fora deste plano: reinício fantasma da
+  saída do rádio em silêncio e corrida no "cache zumbi" de
+  `RadioState::syncOutput`.
+
 ## 21/12 — `[db] extra_seeders`: o seed de dev puxa TODOS os seeders
 
 Pedido do Gabriel: o `vippers-d` vivia sem dados porque o `CmsLocalSeeder`
