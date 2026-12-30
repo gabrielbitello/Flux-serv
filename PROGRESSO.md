@@ -2,7 +2,7 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
-## 30/12 — Rádio sob o Flux, ponta fluxd: `.env` como `--env-file`, túnel de websocket em qualquer path e a corrida sono × wake (`6d99415`, `e23d192`, `508421f`)
+## 30/12 — Rádio sob o Flux, ponta fluxd: `.env` como `--env-file`, túnel de websocket em qualquer path e a corrida sono × wake (`6d99415`, `e23d192`, `508421f`, `73f399a`)
 
 Origem: ao subir o djm pelo Flux (28/12) o rádio não funcionava inteiro.
 Três buracos eram daqui, medidos na VM, e viraram a Fase 4 de um plano de 4
@@ -49,7 +49,7 @@ dormir fica em paz. `create_dummy_container` passou a delegar a
 teste de engine novo (`wake_no_meio_do_sono_e_religado_pela_confirmacao`)
 rodou de verdade: túnel SSH até o socket do Docker da VM
 (`FLUX_DOCKER_URL=http://127.0.0.1:2375`) — 2/2 em `docker_integration`, e
-a suíte inteira com engine passa menos 1 teste anterior (abaixo).
+a suíte INTEIRA com engine passa (exit 0) depois do conserto abaixo.
 
 **Armadilhas (provadas, não presumidas).**
 - A primeira versão do teste falhava no engine real: o `sleep` do dummy
@@ -59,14 +59,16 @@ a suíte inteira com engine passa menos 1 teste anterior (abaixo).
 - Teste gated sem engine "passa" vazio — só o engine real mostrou isso.
 - CI da master está vermelha desde pelo menos 25/11 nos dois jobs.
 
+**Fechado no portão (autorizado pelo Gabriel em 2026-12-30, commit
+separado `73f399a`).** `panel::tests::com_engine_a_fonte_e_docker` falhava
+COM engine também na master: procurava `docker (verdade)` no HTML da casca
+do dashboard, que desde `86d6620` não carrega dado. Agora lê o snapshot da
+`/api/dashboard` (sessão do painel + `x-forwarded-for`, como
+`dashboard_shell_e_snapshot_sem_sync`) e confere `"fonte"`. Mesma intenção,
+mesmo gate. Com isso o `test-engine` deixa de nascer vermelho por causa
+antiga; o job `test` já ficava verde com o `38dc83c` local.
+
 **Seguem abertos (relatados, não tocados).**
-- `panel::tests::com_engine_a_fonte_e_docker` falha COM engine também na
-  master: procura `docker (verdade)` no HTML da casca do dashboard, que
-  desde `86d6620` não carrega dado (o texto sai por `leitura.rs` na
-  `/api/dashboard`). Vai deixar o `test-engine` do PR vermelho até o teste
-  ser apontado para a API.
-- O job `test` da master falhava por código morto no painel — é o que o
-  `38dc83c` local conserta.
 - Branch não publicada e fluxd NÃO relincado na VM: push e deploy são do
   Gabriel. Deploy = git archive → `~/flux-src` → build release → backup →
   swap → restart.
