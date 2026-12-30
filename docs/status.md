@@ -108,8 +108,11 @@ the project's sleep decision and only while the project stays awake — it
 never restarts what the sweep just stopped and never touches a sleeping
 project; `sleep.rs::segue_acordado` is the single call site). It restarts
 only the container that (1) exited with a CRASH code — not 0, 143 or 137;
-(2) had been up ≥ 5 min (one-shot `up` tasks are not services, and a failed
-task is not re-run blind); (3) fell within the last 10 min; (4) has fewer
+(2) had been up ≥ 30 s (what dies within seconds is a task, not a service,
+and a failed task is not re-run blind; the window is short on purpose — dev
+sleep stops the container and wake starts it again, which resets its clock,
+and the radio's falls happen in the first minutes of use); (3) fell within
+the last 10 min; (4) has fewer
 than 3 restarts in 30 min — counted in the `events` table itself, so the cap
 survives a fluxd restart. At the cap it STOPS and logs one `error` per
 window. 137 (SIGKILL: OOM, `docker kill`, or `docker stop` on a container

@@ -26,8 +26,12 @@ sono (`sleep.rs::segue_acordado`, ponto único de chamada), DEPOIS da decisão
 de sono do projeto e só enquanto ele segue acordado: o que o sono acabou de
 parar nunca é religado, projeto dormindo nunca é tocado. Religa só o
 container que (1) saiu com código de CRASH — nem 0, nem 143, nem 137; (2)
-tinha pelo menos 5 min de pé (tarefa do `up` nasce e morre cedo; tarefa que
-falhou não se reexecuta às cegas); (3) caiu há menos de 10 min; (4) tem
+tinha pelo menos 30 s de pé (o que morre em segundos é tarefa, e tarefa que
+falhou não se reexecuta às cegas — no Flux migrate e seed rodam por exec no
+app, nem são container; e o limiar é curto de propósito: o sono de dev zera o
+relógio do container a cada acordada, e a queda do rádio acontece nos
+primeiros minutos de uso, então a primeira versão, com 5 min, deixaria escapar
+a queda típica); (3) caiu há menos de 10 min; (4) tem
 menos de 3 religamentos em 30 min — contados na própria tabela `events`, então
 o teto sobrevive a restart do fluxd. No teto PARA e registra um `error` por
 janela. 137 (SIGKILL: OOM, `docker kill`, ou `docker stop` em quem ignora

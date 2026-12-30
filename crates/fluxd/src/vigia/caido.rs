@@ -11,8 +11,9 @@
 //!    gente ou o próprio sono parando, e não se religa (137, o SIGKILL de um
 //!    OOM ou duma parada forçada, é avisado uma vez por queda — o resto passa
 //!    em silêncio);
-//! 2. tinha rodado pelo menos [`VIDA_MINIMA_SECS`] — tarefa do `up` (migrate,
-//!    seed) nasce e morre cedo, e tarefa que falhou não se reexecuta às cegas;
+//! 2. tinha rodado pelo menos [`VIDA_MINIMA_SECS`] — o que nasce e morre em
+//!    segundos é tarefa, não service, e tarefa que falhou não se reexecuta às
+//!    cegas (no Flux, migrate e seed nem são container: rodam por exec no app);
 //! 3. caiu há menos de [`JANELA_QUEDA_SECS`] — resto velho não é queda;
 //! 4. ainda não bateu [`TETO_RELIGAMENTOS`] religamentos em
 //!    [`JANELA_TETO_SECS`] — contados na própria tabela de eventos, então o
@@ -34,8 +35,14 @@ use crate::state::State;
 /// Escopo dos eventos deste vigia (o painel lista os escopos distintos).
 pub const ESCOPO: &str = "vigia-caido";
 
-/// Rodou menos que isso: é tarefa do `up`, não service de longa duração.
-pub(crate) const VIDA_MINIMA_SECS: i64 = 300;
+/// Service de longa duração é o que passa disso; o que morre em segundos é
+/// tarefa (init, build) e não se reexecuta às cegas. Curto DE PROPÓSITO: o
+/// sono de dev para o container e o wake o religa, e cada religação zera o
+/// relógio dele — a queda do rádio acontece nos primeiros minutos de uso
+/// (são as transições da saída), então janela de minutos deixaria escapar a
+/// queda típica. Crash curto e repetido não vira laço de religamento: o teto
+/// segue valendo.
+pub(crate) const VIDA_MINIMA_SECS: i64 = 30;
 
 /// Caiu há mais que isso: já não é queda recente.
 pub(crate) const JANELA_QUEDA_SECS: i64 = 600;
@@ -47,7 +54,7 @@ pub(crate) const TETO_RELIGAMENTOS: i64 = 3;
 pub(crate) const JANELA_TETO_SECS: i64 = 1800;
 
 /// Os limiares como dado — produção usa [`Regras::default`]; o teste de
-/// engine encurta a vida mínima (não espera 5 min por um dummy).
+/// engine usa segundos (não espera 30 s por um dummy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Regras {
     pub vida_minima: i64,
@@ -489,6 +496,17 @@ mod tests {
     }
 
     #[test]
+    fn queda_logo_depois_do_acordar_e_queda() {
+        // O caso real: o sono parou o liquidsoap, o wake o religou e 3 min
+        // depois ele caiu (código 2) no primeiro radio.stop da sessão. Com
+        // vida mínima de minutos a regra deixaria escapar exatamente esta queda.
+        let r = Regras::default();
+        assert!(caiu(&vista(false, 2, T0 - 180, T0 - 30), T0, &r));
+        // O que morre em segundos segue fora: é tarefa, ou crash curto.
+        assert!(!caiu(&vista(false, 2, T0 - 12, T0 - 8), T0, &r));
+    }
+
+    #[test]
     fn contagem_e_aviso_de_teto_lem_o_estado() {
         let st = State::in_memory().unwrap();
         events::event(
@@ -704,7 +722,7 @@ mod tests {
                 .expect("matar sigkill");
         }
 
-        // Vida mínima de 3 s (produção: 300): o motor (6 s de pé) é service;
+        // Vida mínima de 3 s (produção: 30): o motor (6 s de pé) é service;
         // a tarefa não. A folga entre as duas classes é de propósito — com
         // vida mínima de 1 s a tarefa, numa VM carregada, às vezes levava ≥1 s
         // entre o Docker marcar o início e o `sh` sair, e parecia service.
