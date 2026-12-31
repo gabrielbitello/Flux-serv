@@ -42,12 +42,14 @@ Branch `fix/env-file-websocket-wake` — five commits, one per scope, TRIO
 green before each. DEPLOYED to the VM on 2026-12-30 20:07 UTC with
 Gabriel's one-time authorization (binary `7ca39a09…` built from `4cc6793`,
 backup `fluxd.bak-20261230-envfile-ws-wake`, clean boot) and validated live
-on djm (below). PUBLISHED on his order the same day: PR #4 against `master`
-(the branch sits on local master `a69a466`, carrying his 3 unpublished
-commits by his choice), CI green on both jobs — `test` and `test-engine`,
-the latter red on master since ≥ 2026-11-25. Merge is his: GitHub refuses
-self-approval (the branch went up under his account), so the review verdict
-is a comment on the PR.
+on djm (below). PUBLISHED and MERGED on his order the same day: PR #4
+against `master` (the branch sat on local master `a69a466`, carrying his 3
+unpublished commits by his choice), CI green on both jobs — `test` and
+`test-engine`, the latter red on master since ≥ 2026-11-25; merge commit
+`fc4a98e` (21:16 UTC). Master's `flux_acordar` fix (`6452f32`) was DEPLOYED
+at 22:31 UTC under a second one-time authorization (binary `473d2029…`,
+backup `fluxd.bak-20261230-pr4`; `flux_acordar` now answers `acordou: true`
+for djm). His local `master` stays untouched at `a69a466`.
 
 | Delivery | Where |
 |---|---|
@@ -91,6 +93,38 @@ Validated live on djm after the deploy (2026-12-30, 20:07–20:19 UTC):
   stopping them at 20:46:55; at 20:48:17 the confirmation restarted both
   (`confirmação pós-wake religou 2 container(s)` + `1`). Without the fix it
   would have been the 28/12 incident again, in his own session.
+
+## Delivered 2026-12-30 (vigia de container caído) — branch `fix/vigia-container-caido`, LOCAL ONLY
+
+Origin: on djm the liquidsoap container died twice that day (exception in
+the HLS output's encoder, exit 2) and stayed down ~20 min each time. Dev
+containers run with `restart: "no"` (the sweep owns the cycle) and nothing
+looked at a SERVICE that crashes while its project is AWAKE. Gabriel's
+ruling on the watchdog: a narrow rule AND a cap, plus hunting the cause
+("2 mas vamos atrás da causa") — a blind restart hides the reason.
+
+Rule (`crates/fluxd/src/vigia/caido.rs`; runs inside the sleep sweep, AFTER
+the project's sleep decision and only while the project stays awake — it
+never restarts what the sweep just stopped and never touches a sleeping
+project; `sleep.rs::segue_acordado` is the single call site). It restarts
+only the container that (1) exited with a CRASH code — not 0, 143 or 137;
+(2) had been up ≥ 30 s (what dies within seconds is a task, not a service,
+and a failed task is not re-run blind; the window is short on purpose — dev
+sleep stops the container and wake starts it again, which resets its clock,
+and the radio's falls happen in the first minutes of use); (3) fell within
+the last 10 min; (4) has fewer
+than 3 restarts in 30 min — counted in the `events` table itself, so the cap
+survives a fluxd restart. At the cap it STOPS and logs one `error` per
+window. 137 (SIGKILL: OOM, `docker kill`, or `docker stop` on a container
+that ignores SIGTERM) is never restarted — one `warn` per fall instead.
+Events carry scope `vigia-caido` and name the service and the short id.
+
+Status: TRIO green WITH the real engine (SSH tunnel to the VM's Docker
+socket, `FLUX_DOCKER_URL=http://127.0.0.1:2375`) — 7 unit tests + the gated
+engine test (`engine_vigia_religa_o_caido_e_para_no_teto`: crash code comes
+back twice, stops at the cap with ONE warning, task/clean stop/SIGKILL are
+left alone, the SIGKILL warning is not repeated). Workspace suite green
+three times in a row. NOT pushed, NOT deployed — both wait for his order.
 
 ## Delivered 2026-10-31 (doorman)
 

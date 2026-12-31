@@ -2,6 +2,67 @@
 
 Diário de status do projeto. Entradas acumuladas por sessão, mais recente no topo.
 
+## 30/12 (parte 2) — PR #4 mergeado e deployado; vigia de container caído (branch `fix/vigia-container-caido`, LOCAL)
+
+**Fechamento do PR #4.** Mergeado por ordem do Gabriel (merge commit
+`fc4a98e`, 21:16 UTC). O conserto do `flux_acordar` que estava só na branch
+(`6452f32`) foi DEPLOYADO às 22:31 UTC, sob segunda autorização pontual dele:
+binário `473d2029…` buildado do master mergeado, backup
+`fluxd.bak-20261230-pr4`, 0 erros no journal após o restart, e a tool ao
+vivo passou a responder `acordou: true` para o djm.
+
+**Origem do vigia.** No mesmo dia o liquidsoap do djm caiu DUAS vezes
+(20:23 e 21:11 UTC — exceção `Invalid_argument("option is None")` no encode
+da saída HLS, exit 2) e ficou no chão ~20 min em cada, com o projeto
+acordado. Em dev o fluxd força `restart: "no"` (o sono controla o ciclo,
+`compose.rs:115`) e nada olhava um service que morre com o projeto de pé.
+Levantei a proposta de um vigia e o Gabriel corteou, com razão: "não é meio
+perigoso o vigia ficar religando algo que caiu sem saber o motivo?". Decisão
+dele: **"2 mas vamos atrás da causa"** — regra estreita com teto E caça à
+causa do crash.
+
+**A regra (`crates/fluxd/src/vigia/caido.rs`).** Roda dentro do sweep do
+sono (`sleep.rs::segue_acordado`, ponto único de chamada), DEPOIS da decisão
+de sono do projeto e só enquanto ele segue acordado: o que o sono acabou de
+parar nunca é religado, projeto dormindo nunca é tocado. Religa só o
+container que (1) saiu com código de CRASH — nem 0, nem 143, nem 137; (2)
+tinha pelo menos 30 s de pé (o que morre em segundos é tarefa, e tarefa que
+falhou não se reexecuta às cegas — no Flux migrate e seed rodam por exec no
+app, nem são container; e o limiar é curto de propósito: o sono de dev zera o
+relógio do container a cada acordada, e a queda do rádio acontece nos
+primeiros minutos de uso, então a primeira versão, com 5 min, deixaria escapar
+a queda típica); (3) caiu há menos de 10 min; (4) tem
+menos de 3 religamentos em 30 min — contados na própria tabela `events`, então
+o teto sobrevive a restart do fluxd. No teto PARA e registra um `error` por
+janela. 137 (SIGKILL: OOM, `docker kill`, ou `docker stop` em quem ignora
+SIGTERM) nunca é religado — ganha um `warn` por queda. Escopo dos eventos:
+`vigia-caido`.
+
+**Verificação.** Trio verde COM engine de verdade (túnel SSH até o socket do
+Docker da VM, `FLUX_DOCKER_URL=http://127.0.0.1:2375`): 7 testes unitários +
+o teste de engine gated (`engine_vigia_religa_o_caido_e_para_no_teto`): o
+que cai com código de crash volta 2×, no teto para com UM aviso, tarefa /
+parada limpa / SIGKILL ficam no chão e o aviso de SIGKILL não se repete. A
+suíte do workspace com engine passou 3× seguidas.
+
+**Armadilhas (provadas, não presumidas).**
+- **O teste de engine roda noutra máquina que a engine.** O `agora` vinha do
+  relógio do Windows e o `FinishedAt` do Docker vem da VM — a VM está ~1,8 s
+  À FRENTE (medido). `caiu` exige `fim <= agora`; o container que saiu há
+  250 ms parecia ter caído "no futuro". Folga de 5 s só no helper de hora do
+  TESTE; em produção fluxd e Docker dividem o relógio da VM.
+- **Vida mínima de 1 s no teste é ruído.** Numa VM carregada, a tarefa dummy
+  (`sh -c "exit 3"`) às vezes levava ≥ 1 s entre o Docker marcar o início e o
+  `sh` sair — o 1º ciclo religava 2 (falhou 1 em 3 rodadas da suíte). Agora
+  service de 6 s × vida mínima de 3 s, e a asserção lista QUEM foi religado.
+- bollard 0.21: `container::Config` é privado — criação de container é
+  `bollard::models::ContainerCreateBody`.
+- A doc prometia que o 137 "só avisa" e o código só ignorava: um liquidsoap
+  morto por OOM ficaria em silêncio no Flux. Fechado no mesmo commit.
+
+**Estado.** Commitado só localmente na branch; publicar e deployar esperam
+ordem dele.
+
 ## 30/12 — Rádio sob o Flux, ponta fluxd: `.env` como `--env-file`, túnel de websocket em qualquer path e a corrida sono × wake (`6d99415`, `e23d192`, `508421f`, `73f399a`, `6452f32`)
 
 Origem: ao subir o djm pelo Flux (28/12) o rádio não funcionava inteiro.
@@ -106,8 +167,9 @@ copiar o backup por cima do binário e reiniciar o serviço.
 aberto contra a master; CI verde nos dois jobs (`test` 2m46s, `test-engine`
 3m17s — a master estava vermelha desde ≥ 25/11). A aprovação formal não é
 possível pela conta do autor (o GitHub recusa "approve your own pull
-request"); o veredito da revisão delegada está em comentário no PR. O merge
-fica com ele.
+request"); o veredito da revisão delegada está em comentário no PR.
+**Mergeado por ordem dele no mesmo dia — merge commit `fc4a98e` (21:16 UTC).**
+O `master` LOCAL dele segue intocado em `a69a466`.
 
 **Fechado no portão (autorizado pelo Gabriel em 2026-12-30, commit
 `6452f32`).** `flux_acordar` devolvia `acordou: false` com o projeto de pé
@@ -124,7 +186,8 @@ espera.
   no encode da saída HLS quando o cast do Spotify secou — e ficou no chão
   com o projeto acordado: o fluxd força `restart: "no"` em dev (o sono
   controla o ciclo) e só religa container caído na janela da confirmação
-  pós-wake. Proposta pendente: vigia de container caído em projeto acordado.
+  pós-wake. → FEITO no mesmo dia, na branch local
+  `fix/vigia-container-caido` (entrada acima).
 - Dois pedidos no mesmo instante do wake agendam duas confirmações (o evento
   sai em dobro; religar é idempotente) — ruído no registro, deduplicar se
   incomodar.
